@@ -1,47 +1,25 @@
-from .core.function_product import FunctionProduct
-from .core.hamiltonian_operator import HamOp
-from .core.pauli_string import PauliString, X, Y, Z, I
-from .linalg import commutes, frob, msqrt_herm, timegrid, uhlmann
-from .system import evolve
+"""MagPy: Pauli-operator algebra and Magnus-based solvers for the Liouville-von Neumann and
+Schrödinger equations, in PyTorch. Design and conventions: DESIGN.md.
+"""
 
+from ._config import get_device, set_default_device
+from .coeff import Coeff, cos, exp, sin, sqrt, t, tanh
+from .operators import I, Operator, X, Y, Z, acomm, comm, from_label
+from .qinfo import entropy, expect, fidelity, inner, ptrace, purity, trace, trace_distance
+from .solver import Result, evolve, timegrid
+from .states import DensityState, Ket, State, basis, ket
 
 __all__ = [
-    'FunctionProduct',
-    'HamOp',
-    'PauliString', 'X', 'Y', 'Z', 'I',
-    'commutes', 'frob', 'msqrt_herm', 'timegrid', 'uhlmann',
-    'evolve'
+    # operators (D3, D4)
+    "Operator", "X", "Y", "Z", "I", "from_label", "comm", "acomm",
+    # coefficients (D2)
+    "Coeff", "t", "sin", "cos", "exp", "sqrt", "tanh",
+    # quantum information (D5, D6, D7)
+    "trace", "inner", "expect", "purity", "ptrace", "fidelity", "trace_distance", "entropy",
+    # states (D11)
+    "State", "DensityState", "Ket", "ket", "basis",
+    # evolution (D12)
+    "evolve", "timegrid", "Result",
+    # device
+    "set_default_device", "get_device",
 ]
-
-
-type Operator = PauliString | HamOp
-
-
-def set_default_device(device: str):
-    """Set the default device for `magpy` and `torch` tensors. The default is `cpu`."""
-
-    from torch import set_default_device
-
-    from ._context import _CONTEXT
-
-    _CONTEXT.device = device
-
-    set_default_device(_CONTEXT.device)
-
-
-def set_print_precision(precision: int):
-    """Set the number of digits of precision for floating point output."""
-
-    from torch import set_printoptions
-    from ._context import _CONTEXT
-
-    _CONTEXT.print_precision = precision
-
-    set_printoptions(precision)
-
-
-def set_print_identities(arg: bool):
-    """Whether to include the identity operators explicitly when displaying operators."""
-    from._context import _CONTEXT
-
-    _CONTEXT.print_identities = arg

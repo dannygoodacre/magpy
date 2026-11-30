@@ -4,6 +4,8 @@ version = "0.0.1"
 description = "Magnus based time-integration for spins and qubits under a magnetic field."
 readme = "README.md"
 license = { text = "MIT" }
+requires-python = ">=3.14"
+dependencies = ["torch"]
 
 authors = [
     { name = "Danny Goodacre", email = "danny.goodacre@bath.edu" },
@@ -27,7 +29,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages]
 find = {}
 
+[project.optional-dependencies]
+test = ["pytest"]
+
 [tool.pytest.ini_options]
-pythonpath = [
-    "."
-]
+pythonpath = ["."]
+testpaths = ["tests"]
