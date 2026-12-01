@@ -1,6 +1,6 @@
 # MagPy rewrite — handoff
 
-This document describes the operator algebra and numerical methods in the current MagPy codebase (as of commit `c290b9c`, 2026-11-30), so a rewrite can reproduce the intended behaviour without re-reading the old code. It also lists the bugs found in the current implementation and some extensions that are cheap to add.
+§1–§8 of this document describe the operator algebra and numerical methods in the **old** MagPy codebase (as of commit `c290b9c` on `main`, 2026-11-30), so a rewrite can reproduce the intended behaviour without re-reading the old code. It also lists the bugs found in the current implementation and some extensions that are cheap to add.
 
 How the claims were checked:
 
@@ -9,6 +9,95 @@ How the claims were checked:
 - **[recalled]**: taken from the literature from memory. Check it against the cited reference, or with a convergence test, before relying on it.
 
 The existing test suite (`tests/core/test_pauli_string.py`, 64 tests) passes. It only covers `PauliString` and misses several of the bugs below.
+
+**§0 is new and describes the rewrite as it stands. §1–§8 are the original handoff and describe the old code.** For example, "Schrödinger (not implemented)" and the §7 bug ledger refer to the old code, not to the rewrite.
+
+---
+
+## 0. Current state of the rewrite (read this first)
+
+Updated 2026-12-01. This section summarises other documents and points to them. Where it disagrees with DESIGN.md or an issue document, they win.
+
+### Where things stand
+
+- **Branch `rewrite`.** Stages 0a, 1 and 2–10 of REWRITE_PLAN.md are done; stage 0b is partly done; stage 11 has not started.
+- **Commits.** Stages 2–5 are in `cc8cd16` and stage 6 in `73755b0`. Stages 7–10, the reviews, the tests they added, `examples/`, `examples_jupyter/` and every document edit since are **uncommitted**. Commit only when the owner asks.
+- **Tests.** `.venv/bin/python -m pytest` gives 400 passed and 5 xfailed, in about 65 s. The xfails are strict and pin SOLVER_ISSUES #1 and #2. CUDA tests run when a GPU is present.
+- **Examples.** All of `examples/01`–`09` run and pass their asserts. Example 04 ends with its convergence line; the others end with "all checks passed". The text in 01 and 04 is stale (SOLVER_ISSUES #9).
+- **The numerical methods are verified correct.** Every method reaches its order against references that share no code with magpy (SOLVER_ISSUES, "Verified"). The open problems are:
+  - edge cases (NaN, zero-length steps, D5 normalisation)
+  - precision (pure-state fidelity)
+  - performance and memory
+  - tooling and docs
+
+### Document map
+
+| Document | What it is | Use it for |
+|---|---|---|
+| CLAUDE.md | Rules for every session | Always |
+| REWRITE_PLAN.md | Stages, decisions D1–D13, autograd rules, gotchas | Settled decisions. Don't relitigate |
+| DESIGN.md | The authoritative design. Its Status section logs each stage and the reviews; "Later" holds deferred ideas | What the code should do, and why |
+| HANDOFF.md | §0: this summary. §1–§8: the maths and the old code | Orientation; behaviour of the old code |
+| REVIEW_NOTES.md | Reviewer's guide to stages 2–10: departures, choices, open items | Reviewing or changing a stage's code |
+| ALGEBRA_ISSUES.md | 16 issues in stages 2–7, re-verified, **none fixed** | Algebra and `qinfo` bugs, with suggested fixes |
+| SOLVER_ISSUES.md | 9 issues in stages 7–10, plus the evidence that the methods are correct, **none fixed** | Solver bugs, with suggested fixes |
+| NOT_CHECKED.md | **Live list** of open questions, with ATTENTION flags | What is still unknown or unfixed |
+| NOT_CHECKED_ACTIONS.md | Snapshot of the investigation behind NOT_CHECKED.md, with measurements and prototyped fixes | The numbers and code behind an item |
+| README.md, CONTRIBUTING.md | Pre-rewrite; stage 11 replaces them | Nothing yet |
+
+### Open work, roughly by priority
+
+Fixing the issues is not a stage of REWRITE_PLAN.md, so the owner chooses what comes next. Claude may start any item here that is not in the owner-decisions list below. For each fix, follow the CLAUDE.md rules: expected values must be independent, and every tolerance change needs a written reason.
+
+1. **CI:** add numpy to the `test` extra in `pyproject.toml`. The workflow would currently fail at collection.
+2. **Silent NaN and zero-length steps:**
+   - SOLVER_ISSUES #1 and #2. Both fixes are one-liners that were tried on a copy of the repo with the full suite passing. Remove the strict xfail marks in `tests/test_evolution.py` as part of the fix.
+   - ALGEBRA_ISSUES #14 has the same NaN mistake in `Operator.prune`.
+3. **Fidelity:** the `svdvals` form (ALGEBRA_ISSUES #15; NOT_CHECKED_ACTIONS N1–N2). It fixes pure-state precision and the backward-pass RuntimeError.
+4. **Canonical ordering in `Coeff._mul` and `_add`** (ALGEBRA_ISSUES #1, #2). It fixes `allclose` false negatives, zeros that never cancel, and the growth in function columns. Do it before stage 11 writes docs and examples. Its interaction with `_layout` is not yet checked.
+5. **Performance, each fix measured:**
+   - cache `Coeff.key()`
+   - scatter in `Operator.dense` and `qinfo._dense`
+   - process `Ket.expect` and `Operator * Ket` in chunks of rows
+   - cache the `popcount` table per device
+
+   Details are in NOT_CHECKED_ACTIONS P2, P3, P5 and P9.
+6. **Smaller items:**
+   - ALGEBRA_ISSUES #6, #10–#13, and #8's docstring notes
+   - SOLVER_ISSUES #7
+   - make `set_default_device('mps')` raise
+   - a CUDA test for `qinfo`
+   - the doc corrections listed under "Documentation" in NOT_CHECKED.md
+7. **Stage 11** of REWRITE_PLAN.md.
+
+### Owner decisions pending
+
+Don't act on these without the owner. Items marked ATTENTION in NOT_CHECKED.md are included.
+
+- **D5 normalisation.** Zero rows raise the inferred N, and `ptrace` on an Operator can lower it (ALGEBRA_ISSUES #3). An initial ρ on fewer qubits than H is silently renormalised (SOLVER_ISSUES #3). Both documents list options.
+- **Non-Hermitian H.** Either reject it on the density path, or document both paths (SOLVER_ISSUES #4).
+- **The realness tolerance per batch member.** This changes the owner's D6 test (ALGEBRA_ISSUES #16).
+- **Tensors in coefficients.** They are live references in function coefficients and snapshots in static ones. Document this or unify the two (ALGEBRA_ISSUES #5).
+- **float32 input.** Warn or raise (ALGEBRA_ISSUES #7).
+- **A `real=True` flag on plain callables.** This is new API (ALGEBRA_ISSUES #9).
+- **Step-size guidance.** A docstring rule alone, or also a warning (SOLVER_ISSUES #6).
+- **GL3 as the default.** For information only; D12 chose it (SOLVER_ISSUES #8).
+- **Exactly-zero Θ rows.** Whether dropping them is allowed under rule 4 (NOT_CHECKED.md).
+- **Autograd memory over long runs.** Checkpointing (a new `evolve` argument), an adjoint method, or documentation only (NOT_CHECKED.md).
+- **`matrix_exp` upstream report.** Posting it publicly is the owner's call (NOT_CHECKED.md).
+- **CI on GitHub.** A push is needed to run the workflow at all, and to add a torch-version matrix.
+- **Tooling clean-up.** Uninstalling `expsolve`, and deleting `requirements/*.txt`.
+- **Stage 11 deletions.** `scratch/`, `testing/`, `docs (out of date)/` and `../magpy-old` (REWRITE_PLAN stage 11).
+
+### Traps for a new session
+
+- **§1–§8 describe the old code.** The §7 bug ledger is the list of old bugs that the rewrite tests against, not a list of current bugs. Current bugs are in ALGEBRA_ISSUES.md and SOLVER_ISSUES.md.
+- **Strict xfails.** Fixing SOLVER_ISSUES #1 or #2 makes `tests/test_evolution.py` report XPASS(strict) failures until the marks are removed. That is expected.
+- **Review measurements come from scratch scripts that were not kept.** Each document gives enough detail to reproduce them. A number counts as tested only if a test in `tests/` checks it.
+- **Suggested fixes in the issue documents are proposals, not design.** Prototyped fixes were tested only in scratch scripts. The exception is SOLVER_ISSUES #1 and #2, which were tried on a copy of the repo with the full suite passing.
+- **`matrix_exp`.** Never use unbatched `torch.linalg.matrix_exp` in tests. Use a batch of two or more, or `eigh` (DESIGN §12).
+- **The reference PDFs** in `references/` are named after their authors (CLAUDE.md lists them).
+- **Timings and memory figures** come from one machine (RTX 4070, torch 2.10.0+cu128, Python 3.14).
 
 ---
 

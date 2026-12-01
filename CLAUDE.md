@@ -4,9 +4,11 @@ MagPy is being rewritten from scratch on the `rewrite` branch. It is a PyTorch l
 
 ## Read first, every session
 
+0. `HANDOFF.md` §0 gives the current state of the rewrite: what is done, which document holds what, the open work, and the owner decisions pending. Read it before anything else.
 1. `REWRITE_PLAN.md` explains the stages, decisions D1–D13, the autograd rules and the gotchas. Work on the stage you are asked to do and nothing else.
 2. `DESIGN.md` holds the concrete design. Stage 1 creates it. Its "Status" section records what earlier stages did, changed or left unverified.
-3. `HANDOFF.md` describes the maths and the old code's behaviour, including the bug ledger in §7.
+3. `HANDOFF.md` §1–§8 describe the maths and the **old** code's behaviour, including the bug ledger in §7.
+4. `NOT_CHECKED.md` is the live list of open questions. Items marked **ATTENTION** need the owner's decision before you work on them.
 
 If these files disagree, the order of authority is DESIGN.md, then REWRITE_PLAN.md, then HANDOFF.md, then the old code.
 
@@ -32,6 +34,14 @@ If these files disagree, the order of authority is DESIGN.md, then REWRITE_PLAN.
 ## Reference papers (`references/`)
 
 The owner will collect these PDFs. Until a file is present, any formula taken from it counts as [recalled]. The titles below were written from memory; check them when you download the papers.
+
+**Present (2026-12-01), saved under the authors' names rather than the file names below:**
+- `references/S. Blanes, F. Casas, J. A. Oteo and J. Ros.pdf` (paper 1)
+- `references/A. Iserles, H. Z. Munthe-Kaas, S. P. Nørsett and A. Zanna.pdf` (paper 2)
+- `references/N. Hatano and M. Suzuki.pdf` (paper 3)
+- `references/A. J. Baldwin and J. A. Jones.pdf` (paper 4)
+
+Papers 5–7 are not present.
 
 **Required before stage 7 (Magnus):**
 

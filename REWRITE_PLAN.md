@@ -8,6 +8,14 @@ What the rewrite covers, in order of priority:
 2. Numerical solvers for the Liouville–von Neumann (LvN) equation, differentiable with autograd.
 3. Later, the Schrödinger equation. Stage 1 designs the state representation for it up front, so that stage 10 only adds a new state type.
 
+> **Progress (2026-12-01).**
+> - Stages 0a, 1, 0b and 2–10 are done. Stages 2–6 are committed; stages 7–10 and the reviews are uncommitted.
+> - Stage 0b is only partly done: `expsolve` is still installed, and CI is missing numpy.
+> - Stage 11 has not started.
+> - Reviews after stage 10 found issues that are not yet fixed. Their fixes are not a stage of this plan.
+>
+> For the current state, the open work and the owner decisions pending, read **HANDOFF.md §0** first. A few gotchas below were later found to be wrong; they are marked *Corrected*.
+
 ---
 
 ## Decisions (answered by the project owner, 2026-11-30)
@@ -115,6 +123,7 @@ This comes first so that stage 1's typed stubs are written on the `rewrite` bran
 - Remove `expsolve`. Its loop is about 15 lines and becomes part of stage 9; it also stored observables as float64 (old bug 18).
 - Change CI so it runs pytest on every push. Today it only builds, and only when run by hand.
 - **Gotcha:** install only into `.venv`, and say what is being installed (CLAUDE.md).
+- *Partly done (2026-11-30).* `pyproject.toml` and the test workflow exist. `expsolve` is still installed in `.venv`, and the workflow would fail because the tests need numpy (NOT_CHECKED.md, Tooling).
 
 ## Stage 1: Design (Opus 5.5, xhigh), then owner approval
 
@@ -209,7 +218,7 @@ Acceptance tests:
 - To find duplicate (x, z) pairs, use `torch.unique(torch.stack([x, z], 1), dim=0, return_inverse=True)` followed by `index_add` on the coefficients. Two masks of up to 62 bits each do not fit in one int64, so they cannot be packed into a single key.
 - **Bit order:** masks use bit i = qubit i, while dense matrices and kets use MSB (D1). Do the conversion **in exactly one helper**, and test that helper on its own first.
 - Y is stored as x = 1, z = 1. The relation Y = iXZ appears only in the phase formula, never in a stored coefficient.
-- Check that the bitwise int64 ops (`bitwise_and`, `bitwise_xor`, shifts) run on the target device. CUDA supports them; `mps` is less certain, so test it if it matters.
+- Check that the bitwise int64 ops (`bitwise_and`, `bitwise_xor`, shifts) run on the target device. CUDA supports them; `mps` is less certain, so test it if it matters. *Corrected:* MPS cannot run magpy at all, because it has no float64 or complex128 (NOT_CHECKED.md).
 
 ## Stage 3: Coefficient algebra (Opus 5.5, high)
 
@@ -344,6 +353,7 @@ Acceptance tests:
 - The old helper returns −½ times the integral its own comment describes (HANDOFF §5.3). Don't reuse it as it stands.
 - To compute the commutator terms vectorised, form all pairs (i < j), mask out the commuting pairs, take the products, then `collect`. Don't write a Python double loop over terms.
 - **Use `matrix_exp` only in batched form, or use `eigh`** (DESIGN §12). On torch 2.10, unbatched `matrix_exp` is wrong by up to 2e-11 at small norms, which is exactly the size of one Magnus step. Measure against `tests/reference.py`.
+- *Done (2026-12-01).* GL3 measured at order 4, so no fallback. Details in DESIGN Status, stage 7. The global order was measured with Θ exponentiated exactly through `eigh`, because splitting is stage 8. `_comm_same_rows` returns uncollected rows rather than an Operator.
 
 ## Stage 8: Exponentiation (Opus 5.5, high)
 
@@ -363,9 +373,10 @@ Acceptance tests:
 
 - **The order rotations are applied in versus the order in the product.** Applying u₁ and then u₂ gives u₂u₁. Test S2 for symmetry directly.
 - The middle substep of S4 is negative (1 − 4p). This is correct.
-- The closed form assumes θ is real. Assert that it is, with a structural check rather than a value check if possible (rule 2), or document the assumption.
+- The closed form assumes θ is real. Assert that it is, with a structural check rather than a value check if possible (rule 2), or document the assumption. *Corrected:* the closed form is exact for any complex θ. A non-Hermitian H makes the density and ket paths solve different equations (SOLVER_ISSUES #4).
 - Fix a deterministic order for the terms of Θ (for example, sorted masks) so that the S2 palindrome is identical on every call.
 - **"Against `matrix_exp`" means batched `matrix_exp` (or `eigh`)** (DESIGN §12). For one fixed Θ, call it on a batch of at least two scaled copies, or use the `expm` helper in `tests/test_reference.py`. A single unbatched call can be wrong by 2e-11 at small norms on torch 2.10.
+- *Done (2026-12-01).* S2 and S4 measured at slopes 2.004 and 4.000 for a fixed Θ. θ passed to `rotate` is `[]` when unbatched and `[B]` when batched (DESIGN Status, stage 8).
 
 ## Stage 9: LvN solver (Sonnet 5.5, high)
 
@@ -392,6 +403,7 @@ Acceptance tests:
 - In the time loop, accumulate states and observables in Python lists and `torch.stack` them at the end, rather than writing into preallocated tensors (autograd rule 1).
 - No `.item()` in the loop.
 - On the term-count growth towards 4^N: prune according to rule 4.
+- *Done (2026-12-01).* All methods match their orders on every standard Hamiltonian (DESIGN Status, stage 9). A static H is split with scale h instead of building Θ = h·H.
 
 ## Stage 10: Schrödinger (Sonnet 5.5 high to implement; Opus 5.5 to review)
 
@@ -421,6 +433,7 @@ Acceptance tests:
 - The density path removes identity terms from Θ but the ket path must not. Keep that branch structural: the state type decides.
 - The bit-order conversion lives only in the stage 2 helper. Never reimplement it here.
 - Memory grows as 2^N per batch member. Document this; don't add sparse states.
+- *Done (2026-12-01).* Every method matches the reference including global phase, at the same measured orders as the density path; ket and density paths agree to 1e-12 (DESIGN Status, stage 10).
 
 ## Stage 11: Validation, docs and tidy-up (Sonnet 5.5, medium; Haiku 5.5 for mechanical parts)
 

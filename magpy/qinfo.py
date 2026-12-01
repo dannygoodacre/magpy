@@ -1,4 +1,4 @@
-"""Quantum-information functions (D5, D6, D7; DESIGN §8). Ket branches are stage 10.
+"""Quantum-information functions (D5, D6, D7; DESIGN §8).
 
 Every function accepts Operators and States. For Operators, N is inferred from all operator
 arguments as max(1, min_qubits) or given by n_qubits (which must not be smaller). For States,
@@ -8,6 +8,9 @@ is dropped when nothing is batched.
 Pauli-basis formulas use tr(P Q) = 2**N delta_PQ (HANDOFF §4.5). fidelity, trace_distance and
 entropy go through dense matrices and eigh (batched). Gradients through eigh are unstable for
 degenerate spectra, which includes every pure state (rule 6); Ket inputs use closed forms.
+
+Kets: inner of two kets, purity, entropy and fidelity use closed forms. Every other function, and
+inner with one ket, converts the ket with Ket.to_density() (cost O(4**N * 2**N)).
 """
 
 from collections.abc import Sequence
@@ -28,12 +31,10 @@ StateLike = Operator | DensityState | Ket
 def _system(objs: Sequence[object], n_qubits: int | None) -> int:
     """N for a call (D5): a state's own N, or max(1, min_qubits) over the operators, or n_qubits."""
     for o in objs:
-        if isinstance(o, Ket):
-            raise NotImplementedError("Ket inputs are stage 10")
-        if not isinstance(o, (Operator, DensityState)):
-            raise TypeError(f"expected an Operator or a DensityState, got {type(o).__name__}")
+        if not isinstance(o, (Operator, DensityState, Ket)):
+            raise TypeError(f"expected an Operator or a state, got {type(o).__name__}")
     need = max([1] + [o.min_qubits for o in objs if isinstance(o, Operator)])
-    fixed = {o.n_qubits for o in objs if isinstance(o, DensityState)}
+    fixed = {o.n_qubits for o in objs if isinstance(o, (DensityState, Ket))}
     if len(fixed) > 1:
         raise ValueError(f"states have different n_qubits: {sorted(fixed)}")
     if fixed:
@@ -47,8 +48,9 @@ def _system(objs: Sequence[object], n_qubits: int | None) -> int:
     return n
 
 
-def _op(a: Operator | DensityState) -> Operator:
-    """The static Operator of an argument, on the default device."""
+def _op(a: StateLike) -> Operator:
+    """The static Operator of an argument, on the default device. A Ket becomes |psi><psi|."""
+    a = a.to_density() if isinstance(a, Ket) else a
     op = a.op if isinstance(a, DensityState) else a
     if not op.is_static:
         raise TypeError("quantum-information functions need static operators; evaluate H(t) first")
@@ -63,6 +65,14 @@ def _unbatch(v: Tensor, *ops: Operator) -> Tensor:
     return v if batch is not None else v[0]
 
 
+def _ket_unbatch(v: Tensor, *kets: Ket) -> Tensor:
+    """Drop the batch axis of a [B'] ket result when no ket is batched."""
+    batch = None
+    for k in kets:
+        batch = _merge_batch(batch, k.batch_size)
+    return v if batch is not None else v[0]
+
+
 def _dense(a: Operator, n: int) -> Tensor:  # complex128[B', D, D]
     return torch.einsum("kb,kij->bij", a.static_coeffs, pauli.dense(a.x, a.z, n))
 
@@ -74,7 +84,7 @@ def _eigvalsh(a: Tensor) -> Tensor:
 
 # ---- Pauli-basis functions -----------------------------------------------------------------------
 
-def trace(A: Operator | DensityState, n_qubits: int | None = None) -> Tensor:
+def trace(A: StateLike, n_qubits: int | None = None) -> Tensor:
     """tr A = 2**N * (coefficient of I). float64 when A.is_hermitian (every coefficient real up to
     REAL_RTOL, detached test, cast with .real), else complex128.
     """
@@ -86,9 +96,11 @@ def trace(A: Operator | DensityState, n_qubits: int | None = None) -> Tensor:
 
 def inner(A: StateLike, B: StateLike, n_qubits: int | None = None) -> Tensor:
     """Hilbert-Schmidt inner product tr(A^dagger B) = 2**N * sum_P conj(a_P) b_P (HANDOFF §4.5);
-    always complex128. For two Kets: <phi|psi> (stage 10).
+    always complex128. For two Kets: <phi|psi> = sum_j conj(phi_j) psi_j.
     """
     n = _system([A, B], n_qubits)
+    if isinstance(A, Ket) and isinstance(B, Ket):
+        return _ket_unbatch((A.data.conj() * B.data.to(A.data.device)).sum(-1), A, B)
     a, b = _op(A), _op(B)
     v = 2**n * pauli.overlap(a.x, a.z, a.static_coeffs.conj(), b.x, b.z, b.static_coeffs)
     return _unbatch(v, a, b)
@@ -109,19 +121,23 @@ def purity(rho: StateLike, n_qubits: int | None = None) -> Tensor:
     For a Ket: <psi|psi>**2.
     """
     n = _system([rho], n_qubits)
+    if isinstance(rho, Ket):
+        return rho.norm() ** 4
     a = _op(rho)
     c = a.static_coeffs
     return _unbatch(2**n * (c.real**2 + c.imag**2).sum(0), a)  # smooth at c = 0, unlike abs
 
 
-def ptrace(rho: Operator | DensityState, keep: Sequence[int], n_qubits: int | None = None
+def ptrace(rho: StateLike, keep: Sequence[int], n_qubits: int | None = None
            ) -> Operator | DensityState:
     """Partial trace in the Pauli basis: keep the rows acting as I on every traced-out qubit and
     multiply by 2**(number traced out). Kept qubit keep[j] becomes qubit j (indices distinct).
-    Returns the same type as rho; a DensityState result has n_qubits = len(keep).
+    Returns the same type as rho; a DensityState result has n_qubits = len(keep). A Ket is converted
+    with to_density() and gives a DensityState.
     Works for time-dependent Operators too: only masks and coefficient rows change.
     """
     n = _system([rho], n_qubits)
+    rho = rho.to_density() if isinstance(rho, Ket) else rho
     keep = [int(q) for q in keep]
     if not keep or len(set(keep)) != len(keep) or not all(0 <= q < n for q in keep):
         raise ValueError(f"keep must be distinct qubits in [0, {n}), at least one; got {keep}")
@@ -149,9 +165,16 @@ def fidelity(rho: StateLike, sigma: StateLike, n_qubits: int | None = None) -> T
     gives the single-qubit check F = tr(rho sigma) + 2 sqrt(det rho * det sigma), used in the tests.
     QuTiP returns sqrt(F). Gradients are unstable when rho or sqrt(rho) sigma sqrt(rho) has zero or
     repeated eigenvalues, e.g. pure states (rule 6).
-    Kets: |<phi|psi>|**2, and <psi|sigma|psi> for a ket and a density state (stage 10).
+    Kets: |<phi|psi>|**2, and <psi|sigma|psi> for a ket and a density state or operator (real part
+    taken; sigma is assumed Hermitian). These closed forms have smooth gradients.
     """
     n = _system([rho, sigma], n_qubits)
+    if isinstance(rho, Ket) and isinstance(sigma, Ket):
+        v = inner(rho, sigma)
+        return v.real**2 + v.imag**2
+    if isinstance(rho, Ket) or isinstance(sigma, Ket):
+        psi, other = (rho, sigma) if isinstance(rho, Ket) else (sigma, rho)
+        return psi.expect(_op(other)).real
     a, b = _op(rho), _op(sigma)
     ra, rb = _dense(a, n), _dense(b, n)
     w, v = torch.linalg.eigh(ra)
@@ -172,6 +195,8 @@ def entropy(rho: StateLike, n_qubits: int | None = None) -> Tensor:
     with torch.xlogy so that 0 ln 0 = 0 without branching; float64. Zero for a Ket.
     """
     n = _system([rho], n_qubits)
+    if isinstance(rho, Ket):
+        return torch.zeros_like(rho.norm())
     a = _op(rho)
     lam = _eigvalsh(_dense(a, n))
     return _unbatch(-torch.xlogy(lam, lam).sum(-1), a)

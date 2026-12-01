@@ -23,8 +23,15 @@ def s2(state: State, theta: Operator, scale: float = 1.0) -> State:
     of application equals the order of the operator product; still test the symmetry directly.
 
     theta: static Operator, rows x, z: int64[K], theta.static_coeffs: complex128[K, B'].
+    scale: a Python float, or a 0-d float64 tensor (evolve passes the step h for a static H).
     """
-    raise NotImplementedError
+    c = theta.static_coeffs
+    c = c if theta.batch_size is not None else c[:, 0]  # [K, B] or [K]: rotate reads the batch from it
+    k = theta.n_terms
+    half = [(i, 0.5 * scale) for i in range(k - 1)]
+    for i, s in half + [(k - 1, scale)] * (k > 0) + half[::-1]:
+        state = state.rotate(theta.x[i], theta.z[i], s * c[i])
+    return state
 
 
 def s4(state: State, theta: Operator, scale: float = 1.0) -> State:
@@ -32,4 +39,6 @@ def s4(state: State, theta: Operator, scale: float = 1.0) -> State:
         S4(s) = S2(p s) S2(p s) S2((1 - 4p) s) S2(p s) S2(p s),   p = S4_P.
     The middle scale 1 - 4p (about -0.658) is negative, which is correct (Hatano & Suzuki eq. 43).
     """
-    raise NotImplementedError
+    for s in (S4_P, S4_P, 1 - 4 * S4_P, S4_P, S4_P):
+        state = s2(state, theta, s * scale)
+    return state

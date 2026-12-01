@@ -280,7 +280,7 @@ class State(Protocol):
     n_qubits: int
     batch_size: int | None
     def rotate(self, x: Tensor, z: Tensor, theta: Tensor) -> Self: ...
-        # x, z: int64[] (one Pauli string P); theta: complex128[B']. Returns exp(-i θ P) applied to the state.
+        # x, z: int64[] (one Pauli string P); theta: complex128[] (unbatched) or [B]. Returns exp(-i θ P) applied to the state.
     def expect(self, O: Operator) -> Tensor: ...   # [] or [B]; dtype per D6
 ```
 
@@ -362,9 +362,9 @@ magnus4-gl3  (n = 3):  Θ = F + (i/h)·[F, G]
 
 Checks done by hand in stage 1:
 
-- With n = 2 this is Θ = (h/2)(H₁ + H₂) + i(√3h²/12)[H₁, H₂], which matches Blanes eqs. (253)–(254) and HANDOFF §6.7.
+- With n = 2 this is Θ = (h/2)(H₁ + H₂) + i(√3h²/12)[H₁, H₂], which matches Blanes eq. (254) and HANDOFF §6.7. (Eq. (253) has a typo in α₂; see Status, stage 7.)
 - For a linear H = H₀ + (τ − t_{1/2})H′, F = hH₀ and G = (h³/12)H′ exactly, so Θ = hH₀ + i(h³/12)[H₀, H′]. This matches the exact second Magnus term, −(i/2)∫∫[H(τ₁), H(τ₂)] (HANDOFF §5.7).
-- The n = 3 form follows Blanes's recipe, eqs. (246) and (250), with s = 2 and the 3-point rule. **The paper does not print this combination, so stage 7 must measure its order.** It differs at O(h⁵) from the HANDOFF §5.7 form, which uses pairwise E_ij and was measured at order 4 in the old session. Keep the §5.7 form as the fallback if GL3 does not measure order 4.
+- The n = 3 form follows Blanes's recipe, eqs. (246) and (250), with s = 2 and the 3-point rule. **The paper does not print this combination, so stage 7 must measure its order.** It differs at O(h⁵) from the HANDOFF §5.7 form, which uses pairwise E_ij and was measured at order 4 in the old session. Keep the §5.7 form as the fallback if GL3 does not measure order 4. *Stage 7 measured order 4 (Status), so the fallback is not used.*
 
 **Computing [F, G] vectorised.** F and G have the same rows as H, so
 
@@ -399,7 +399,7 @@ The loop:
 
 1. Infer N (D5) and set `state = as_state(...)`.
 2. Record the observables at `times[0]`.
-3. For n in `range(T − 1)`: set `t₀ = times[n]` and `h = times[n+1] − times[n]` (both 0-d tensors, never `.item()`). Θ is `h*H` if `H.is_static`, otherwise `theta(H, t₀, h)`. Then `state = split(state, Θ)`, and record the observables.
+3. For n in `range(T − 1)`: set `t₀ = times[n]` and `h = times[n+1] − times[n]` (both 0-d tensors, never `.item()`). If `H.is_static`, `state = split(state, H, h)`, which equals splitting Θ = h·H without building it (stage 9); otherwise `state = split(state, theta(H, t₀, h))`. Then record the observables.
 
 For a static H every commutator vanishes, so Θ = h·H and only the scalar h changes from step to step. Observable values are collected in lists and stacked at the end (rule 1).
 
@@ -427,6 +427,7 @@ Every function accepts Operators and States. For Operators, N is inferred from a
 - **Faster fidelity.** Baldwin & Jones 2023, eq. (4) with (7) and (8), give F = (Σ_j √λ_j(ρσ))², using eigenvalues of the non-Hermitian product ρσ. I checked this against the paper's text in stage 1 but have not tested it. Stage 5 may use it only if it passes the stage 5 tests. Their eq. (16) gives the single-qubit closed form used as a test: F = tr(ρσ) + 2√(det ρ · det σ).
 - Clamp eigenvalues to zero with `clamp(min=0)` before taking square roots (rule 1).
 - Gradients through `eigh` are unstable when eigenvalues are degenerate, which is the case for every pure state (rule 6). Ket inputs use closed forms (|⟨φ|ψ⟩|²). The density path does not test purity by value.
+- **Kets (stage 10).** Closed forms: `inner` of two kets is ⟨φ|ψ⟩, `fidelity` is |⟨φ|ψ⟩|² for two kets and Re⟨ψ|σ|ψ⟩ for a ket and a density state or operator, `purity` is ‖ψ‖⁴ and `entropy` is 0. Every other function, and `inner` with one ket, converts the ket with `to_density()`; `ptrace` of a ket returns a DensityState.
 
 ---
 
@@ -450,7 +451,7 @@ The rules from REWRITE_PLAN.md:
 | `operators` | All algebra is out of place, with no implicit pruning. `prune` does nothing when `coeffs.requires_grad`. `is_hermitian`, `allclose` and printing read detached values and are never called from numerical code. |
 | `qinfo` | The D6 realness test reads detached coefficients, and the result is cast with `.real`, which is differentiable. Use `clamp`, not in-place assignment. The rule-6 caveat is documented. |
 | `magnus` | Quadrature uses tensor ops on `[K, B', n]`. Pairs come from `triu_indices` and structural masks. h and t₀ stay 0-d tensors. |
-| `splitting` | Each step rebinds `state = state.rotate(...)`. The scales (p, 1−4p) are Python floats. |
+| `splitting` | Each step rebinds `state = state.rotate(...)`. The scales (p, 1−4p) are Python floats; the overall `scale` may be a 0-d tensor (h). |
 | `states` | `rotate` returns a new state. The anticommuting subset is chosen by a structural mask. Pruning happens only when gradients are not required. `Ket` uses `gather`, which is out of place. |
 | `solver` | The loop index is a Python int over `len(times)`. Results go into lists and are stacked at the end, with no `.item()`. Θ is cached for a static H. |
 
@@ -610,7 +611,7 @@ If w = `torch.tensor([1., 2.])`, then `Const(w)` evaluates to `[2, 1]`, f has ba
 - **Time grids** must be float64 and 1-d (old bug 15).
 - **Shapes:** results are `[T, D, D]` or `[T, D]`, with a batch axis `[T, B, …]` only when H or the initial state is batched (§1).
 
-**`matrix_exp` rule for all tests.** On torch 2.10, on both CPU and CUDA, unbatched complex128 `torch.linalg.matrix_exp` is inaccurate at small norms, reaching 2e-11 at norm 3e-2. A batch of size one behaves the same. The batched path (batch ≥ 2) is accurate to about 1e-16. Tests must therefore either:
+**`matrix_exp` rule for all tests.** On torch 2.10, on both CPU and CUDA, unbatched `torch.linalg.matrix_exp` is inaccurate when the input's 1-norm is between about 0.014 and 0.045. The error reaches 5e-11, for complex128 and float64 alike, and at every size from 2 to 8 (measured in the NOT_CHECKED pass; stage 6 first saw 2e-11 at norm 3e-2). A batch of size one behaves the same. The batched path (batch ≥ 2) is accurate to about 1e-16. Tests must therefore either:
 
 - use `matrix_exp` only on a batch of two or more matrices, for example via the `expm` helper in `tests/test_reference.py`, which stacks its argument twice, or
 - exponentiate Hermitian generators with `eigh`.
@@ -759,7 +760,7 @@ If w = `torch.tensor([1., 2.])`, then `Const(w)` evaluates to `[2, 1]`, f has ba
 **Not verified.**
 
 - **Performance.** `key()` walks the tree on every call and is not cached. If stage 4's column merging shows up in profiles, caching it in `__post_init__` is a one-line change.
-- **Gradients at singular points**, such as `t**-1` at t = 0 or `sqrt` at 0. These are expected to give inf or nan, as in torch, and are not tested.
+- **Gradients at singular points**, such as `t**-1` at t = 0 or `sqrt` at 0. These are expected to give inf or nan, as in torch, and are not tested. *Later measured:* both value and gradient are NaN (complex `0**-1` is NaN in torch, not inf). `evolve` never evaluates H at grid points, so it is unaffected.
 - **`__torch_function__` on other torch versions.** The passthrough set depends on which functions torch passes for the dunders. It was checked on 2.10 only.
 
 ---
@@ -779,7 +780,7 @@ If w = `torch.tensor([1., 2.])`, then `Const(w)` evaluates to `[2, 1]`, f has ba
 - **A `Const` Coeff is treated as a scalar,** so a constant never becomes a time-function column.
 - **Zero-row operators.** `comm` of commuting operators gives an operator with K = 0. It prints as `0`, and its `dense` is all zeros.
 - **`A**0`** returns the unbatched `I` even when A is batched. It broadcasts correctly in later operations.
-- **Division by a zero tensor** gives inf, as in torch. Coeff division by the Python number 0 raises instead.
+- **Division by a zero tensor** gives inf, as in torch. Coeff division by the Python number 0 raises instead. *Corrected by review:* for complex128 the result is NaN, not inf, and `Operator / 0` also gives NaN rather than raising (ALGEBRA_ISSUES #6).
 - **Printing a batched coefficient** whose entries are all equal shows it once. This is how `(1, 2)*Z0*Z1 + 0.3*sin(2*t)*X0` prints as in the stub docstring. It reads detached values and runs only when printing.
 - **Commuted function products are separate columns.** `g*h` and `h*g` have different keys, so they are kept as two columns. The result is correct; it only costs extra columns.
 
@@ -874,9 +875,9 @@ Tests are in `tests/test_qinfo.py` (30 tests). The full suite has 189 tests and 
 
 **Not verified.**
 
-- **Pure-state fidelity precision.** It is only accurate to about 1e-7, because √ρ has eigenvalues near zero. This is the expected sqrt sensitivity and is why the test tolerance is 1e-7, with the reason written in the test. Kets will use closed forms in stage 10.
+- **Pure-state fidelity precision.** It is only accurate to about 1e-7, because √ρ has eigenvalues near zero. This is the expected sqrt sensitivity and is why the test tolerance is 1e-7, with the reason written in the test. Kets will use closed forms in stage 10. *Later measured:* the worst error is 2.5e-8, and an `svdvals` form removes it (ALGEBRA_ISSUES #15).
 - **Gradients** of `fidelity`, `trace_distance` and `entropy` at degenerate or zero eigenvalues are not tested, by design (rule 6).
-- **Comparison with QuTiP.** It is not installed in `.venv`. The plan's note that QuTiP returns √F is recorded in the docstring.
+- **Comparison with QuTiP.** It is not installed in `.venv`. *Later:* QuTiP 5.2.3 was installed for the solver review, and `test_matches_qutip` passes. The plan's note that QuTiP returns √F is recorded in the docstring.
 - **The tolerance scale.** `REAL_RTOL` is relative to the largest coefficient across all rows and batch members. A batch member whose coefficients are much smaller than the others' could keep a relatively large imaginary part and still pass.
 
 ---
@@ -934,6 +935,279 @@ The result is the same on CPU and CUDA. Elsewhere in the range the error is at r
 - **Whether the `matrix_exp` behaviour is a known torch issue**, and which inputs trigger it beyond the scan above.
 - **Speed for long trajectories.** The reference loops in Python over output intervals.
 
+---
+
+### Stage 7: quadrature and Magnus (2026-12-01)
+
+**Done.** All of `magnus.py`. Tests are in `tests/test_magnus.py` (50 tests). The full suite has 257 tests and passes, including the CUDA test.
+
+- Θ = F + (i/h)[F, G] is assembled only in `_theta_magnus4`. `integral` and `first_moment` return plain integrals.
+- The offsets c_j − ½ are stored as exact ± pairs and the weights are symmetric. The first moment of a constant is therefore exactly 0 (tested with `== 0`), and two static rows give a commutator coefficient of exactly 0.
+- `theta_midpoint` is F with the 1-point rule. It does not go through the commutator path, which would only add zero rows.
+- [F, G] uses `triu_indices` pairs and a structural anticommutation mask. H's rows and the commutator rows are collected once.
+
+**Departures and clarifications.**
+
+- **`_comm_same_rows` returns uncollected rows `(x, z, c)`**, not an Operator. Θ is then collected once, together with F's rows. The stub also had no batch size to build an Operator from.
+- **Zero commutator rows.** Two anticommuting static rows (Y1 and Z0Z1 in `coupled`, for example) produce a row whose coefficient is exactly 0. The row is kept: dropping it would be a value test (rule 2), and it could drop the gradient of a parameter that happens to be 0 (rule 4). The cost is extra rotations by 0 in stage 8, for H that mixes static and time-dependent terms; a static H uses h·H in the solver.
+- **Blanes eq. (253) has a typo.** It prints α₂ = (h√3/12)(A₂ − A₁). Eqs. (249)–(250) give α₂ = h√3(A₂ − A₁), and only that value reproduces eq. (254) and the Simpson variant, eq. (255). I checked this against the page image of the PDF. The derivation here uses (243), (246) and (249)–(250), and it matches (254). Stage 1's "matches eqs. (253)–(254)" in §7.2 now reads (254).
+- **GL3 order measured: 4.** The HANDOFF §5.7 pairwise E_ij fallback is not needed.
+
+**Measured.** `pytest -s tests/test_magnus.py` prints these tables.
+
+Global error: ‖U − U_ref‖_F on `sin(t)*X(0) + Y(0)` over [0, 2]. Each Θ is exponentiated exactly with `eigh`, so this measures the Magnus error alone; splitting is stage 8.
+
+| h | midpoint | ratio | magnus4-gl2 | ratio | magnus4-gl3 | ratio |
+|---|---|---|---|---|---|---|
+| 1/2 | 3.843e-2 | | 1.494e-3 | | 1.584e-3 | |
+| 1/4 | 9.578e-3 | 4.01 | 9.290e-5 | 16.08 | 9.872e-5 | 16.04 |
+| 1/8 | 2.393e-3 | 4.00 | 5.800e-6 | 16.02 | 6.167e-6 | 16.01 |
+| 1/16 | 5.981e-4 | 4.00 | 3.624e-7 | 16.00 | 3.854e-7 | 16.00 |
+| 1/32 | 1.495e-4 | 4.00 | 2.265e-8 | 16.00 | 2.409e-8 | 16.00 |
+| fitted slope | 2.001 | | 4.002 | | 4.001 | |
+
+Local error: ‖Θ − log U_ref‖_F for one step from t₀ = 0.3, with h = 1/2 to 1/32. Each entry gives the first and the last ratio per halving:
+
+| Hamiltonian | midpoint | magnus4-gl2 | magnus4-gl3 |
+|---|---|---|---|
+| `time_dependent` | 7.61 to 7.96 | 31.30 to 31.91 | 31.29 to 31.92 |
+| `coupled` | 7.71 to 7.96 | 33.34 to 32.03 | 33.15 to 32.02 |
+| `mixed` | 7.90 to 7.96 | 33.21 to 31.94 | 33.09 to 31.94 |
+
+The local errors are O(h³) and O(h⁵), as expected. On the commuting `commuting_td` (measured once, not a test), the GL3 local error falls about 128× per halving: Ω = −i∫H is exact there, so only the O(h⁷) quadrature error remains. At equal h, GL3's errors are 4–6% larger than GL2's on these Hamiltonians.
+
+The old code's 4.0× per halving (HANDOFF §5.7) is not directly comparable, because it included S4 splitting and measured ρ.
+
+**How it was tested.**
+
+- **Quadrature.** Nodes and weights match numpy's `leggauss`. `integral` is exact up to degree 2n − 1 and `first_moment` up to degree 2n − 2, on complex polynomials checked against integrals worked by hand. One degree higher is shown not to be exact, so the test can tell rules apart. The first moment of a constant is exactly 0.
+- **`_comm_same_rows`** matches F_d G_d − G_d F_d for all 16 two-qubit Pauli strings with random complex batched coefficients, using kron-built matrices.
+- **Closed forms,** each agreeing to ≤ 1e-16 under a tolerance of 1e-14:
+  - a static H gives h·H
+  - midpoint gives h·H(t₀ + h/2)
+  - GL2 matches Blanes (254) built with `mp.comm`
+  - for a linear two-qubit H, both Magnus-4 methods give hH₀ + i(h³/12)[H₀, H′], the exact Ω₁ + Ω₂ (HANDOFF §5.7)
+- **Hermitian.** Θ passes `is_hermitian` for real coefficients, batched included. The imaginary parts were measured at exactly 0.
+- **Batching.** Each member of a batched Θ matches the same H built on its own.
+- **gradcheck** of Θ with respect to a, w and a batched b in a·sin(wt)·X0 + b·Y0 + Z0Z1, for all three methods.
+- **CUDA** matches CPU.
+- **Mutation check.** I ran the tests against 11 deliberately broken versions:
+
+  | Broken version | Failures |
+  |---|---|
+  | commutator factor −i/h | 13 |
+  | commutator factor i/(2h) | 13 |
+  | commutator factor 1/h (real, the shape of old bug 1) | 15 |
+  | commutator dropped | 13 |
+  | `first_moment` times −½ (old bug 5) | 15 |
+  | `first_moment` weighted by c_j instead of c_j − ½ | 3 |
+  | commuting pairs kept | 8 |
+  | no factor 2 in [P, Q] = 2PQ | 14 |
+  | conjugated product phase | 14 |
+  | GL3 middle weight 4/9 → 1/2 | 10 |
+  | GL2 offset √3/6 → √3/5 | 11 |
+
+  Only the quadrature tests catch the c_j mutation, and that is correct: it adds (h/2)F to G, and [F, F] = 0, so Θ does not change.
+
+**Not verified.**
+
+- Gradients with respect to t₀ and h. Only coefficient parameters are gradchecked.
+- Large K. The K(K−1)/2 pairs are materialised. The largest tested cases are K = 16 in `_comm_same_rows` and 4-row Hamiltonians in Θ.
+- t₀ and h on a device other than `get_device()`. Stage 9 moves everything to the device.
+- Non-Hermitian H. Θ is computed, but only Hermitian H were compared against the reference, which requires them.
+- Order after S4 splitting (stage 8) and end to end (stage 9).
+
+---
+
+### Stage 8: rotation and splitting (2026-12-01)
+
+**Done.** `DensityState.rotate`, `s2` and `s4`. Tests are in `tests/test_splitting.py` (17 tests). The full suite has 274 tests and passes, including the CUDA test.
+
+- `rotate` is the §6 closed form in one vectorised pass: a structural anticommutation mask over ρ's rows, `torch.where` to scale those rows by cos 2θ, one `pauli.mul` for the QP rows, one `collect`, then pruning at 2^N·max_b|ρ_P| ≤ `prune_tol` only when the coefficients do not require gradients (rule 4).
+- `s2` is the §7.3 palindrome with the middle half-steps merged; `s4` is five `s2` sweeps at p, p, 1−4p, p, p. Neither looks at the state's type.
+- Identity rows of Θ need no branch: every row of ρ commutes with I, so `rotate` returns ρ unchanged (tested to exact equality).
+
+**Clarification of the protocol.** θ passed to `rotate` is `complex128[]` for an unbatched rotation and `[B]` for a batched one, with `[1]` counting as batched with B = 1, as for Coeff tensors (stage 3). `s2` passes `Θ.static_coeffs[k, 0]` when Θ is unbatched, so a batch size of None survives the step. The stub's `[B']` could not tell an unbatched Θ from a batch of one. §6 and the `State` docstring now say this; stage 10's `Ket.rotate` must follow it.
+
+**Not implemented:** an assertion that θ is real. It would be a value test (rule 2); the precondition stays documented in `rotate` and §6, as the plan allows.
+
+**Measured.** `pytest -s tests/test_splitting.py` prints these. n steps of S(Θ = (1/n)·A) on a random 2-qubit ρ, with A = 0.31·Z1 + 0.47·X0 + 0.62·Y0Z1 − 0.23·X0Y1, against exp(−iA)ρexp(iA) through `eigh`. Error is the Frobenius norm of ρ.
+
+| h | S2 | ratio | S4 | ratio |
+|---|---|---|---|---|
+| 1/2 | 6.484e-3 | | 2.104e-5 | |
+| 1/4 | 1.601e-3 | 4.05 | 1.315e-6 | 16.01 |
+| 1/8 | 3.991e-4 | 4.01 | 8.216e-8 | 16.00 |
+| 1/16 | 9.970e-5 | 4.00 | 5.135e-9 | 16.00 |
+| 1/32 | 2.492e-5 | 4.00 | 3.209e-10 | 16.00 |
+| 1/64 | 6.230e-6 | 4.00 | 2.006e-11 (floor) | 16.00 |
+| fitted slope | 2.004 | | 4.000 | |
+
+**How it was tested.** Every expected matrix is built in the test with kron, and single rotations use the exact form cos θ·I − i sin θ·P, which is independent of the code's cos 2θ / QP form.
+
+- `rotate` matches dense UρU† for every Pauli string on 1 and 2 qubits and 20 random strings on 3, with random θ, to 1e-13; also batched θ on an unbatched ρ, batched θ on a batched ρ, and a mismatched batch raises ValueError.
+- Trace and purity are preserved to 1e-13 over 60 random rotations on 3 qubits.
+- Pruning: e^{−iπ/4 X}·½(1 + Z)·e^{iπ/4 X} gives ½(1 − Y) with 2 rows; with θ requiring gradients the zero row is kept (3 rows).
+- The exact rotation sequence of `s2` and `s4` is checked with a recording stand-in State (rows, scales, K = 1 and K = 0), which also shows that splitting uses only the protocol.
+- `s2` and `s4` match dense products of the specified factors to 1e-13, and S(−s)S(s) = I to 1e-13 for both (the symmetry test the plan asks for).
+- `gradcheck` of ⟨O⟩ after two rotations with respect to both θ, and through `s4` with respect to Θ's coefficients.
+- CUDA matches CPU.
+- **Mutation check.** I ran the tests against seven deliberately broken versions:
+
+  | Broken version | Failures |
+  |---|---|
+  | −i sin 2θ for the new rows | 8 |
+  | θ instead of 2θ | 8 |
+  | PQ instead of QP | 8 |
+  | pruning even with gradients | 1 |
+  | Lie–Trotter (each row once, full step) | 7 |
+  | middle half-steps not merged | 2 (only the exact-sequence tests; the operator is the same) |
+  | S4 middle scale 4p − 1 | 3 |
+
+**Not verified.**
+
+- Order of Magnus followed by splitting on a time-dependent H. That is end to end, in stage 9.
+- Cost at larger N. Each `rotate` runs a `collect` (a `torch.unique`, which synchronises with the device), and with gradients on ρ can grow to 4^N rows. Not profiled.
+- MPS.
+
+---
+
+### Stage 9: LvN solver (2026-12-01)
+
+**Done.** `evolve` and `timegrid` in `solver.py`. Tests are in `tests/test_solver.py` (35 tests). The full suite has 309 tests and passes, including the CUDA test.
+
+- The method is chosen in one place, `_stepper`, a dict lookup that raises ValueError for an unknown name (old bug 4).
+- N comes from `qinfo._system` over H, the state and the Operator observables, so D5 has one implementation. Stage 10 extends `_system` for kets.
+- The loop has no `.item()` and no value branches. Observable values go into lists, and `_stack` pads each series to the run's batch before stacking (rule 1, D9).
+
+**Departures and clarifications.**
+
+- **Static H.** Θ is not built at all: `split(state, H, h)` passes h as the splitting scale, which is the same as splitting Θ = h·H. This is the plan's "compute Θ once" with nothing left to cache, and it handles a non-uniform grid (tested). `s2`/`s4` therefore accept a 0-d tensor as `scale`.
+- **Padding to the batch.** If the run is batched but a value is not (an unbatched initial state under a batched H, or a callable observable returning `[]`), that value is repeated for every member, so every entry is `[B, T]`. The first version stacked only the observable's own values; the test with a callable returning the time caught it.
+- **`Result.states`** includes the initial state, so it has T entries, and `states[-1] is final`.
+- Validation: H must be an Operator; times must be a 1-d float64 tensor (old bug 15); observables must be static Operators or callables. H being Hermitian is still not checked (§6).
+
+**Measured.** ‖ρ(2) − ρ_ref(2)‖_F from a random full-rank 2-qubit ρ₀ over [0, 2]. `pytest -s tests/test_solver.py` prints the fitted tables; the full scan, with h = 1, 1/2, …, 1/32, gave these ratios per halving:
+
+| Hamiltonian | midpoint | magnus4-gl2 | magnus4-gl3 |
+|---|---|---|---|
+| `time_dependent` | 4.1, 4.0, 4.0, 4.0, 4.0 | 16.3, 15.8, 15.9, 16.0, 16.0 | 16.2, 15.8, 15.9, 16.0, 16.0 |
+| `commuting_td` (old bug 2) | 4.0 throughout | 16.3, 16.1, 16.0, 16.0, 16.0 | 64.9, 64.2, 64.0, 63.7, then floor (3e-15) |
+| `static` | 4.6, 4.2, 4.0, 4.0, 4.0 | 12.6, 15.1, 15.8, 15.9, 16.0 | same as GL2 |
+| `static_commuting` | exact: 4.1e-13 at every h | exact | exact |
+| `coupled` | 4.9, 4.3, 4.1, 4.0, 4.0 | 18.1, 14.3, 15.5, 15.9, 16.0 | 18.0, 14.3, 15.5, 15.9, 16.0 |
+| `batched` | 4.1, 4.3, 4.1, 4.0, 4.0 | 27.3, 16.5, 16.0, 16.0, 16.0 | same as GL2 |
+| `mixed` (old bug 3) | 5.7, 4.4, 4.1, 4.0, 4.0 | 8.1, 14.1, 15.5, 15.9, 16.0 | 8.0, 14.0, 15.5, 15.9, 16.0 |
+
+The errors on `time_dependent` at h = 1/32 are 2.3e-4 (midpoint), 1.6e-8 (GL2) and 1.6e-8 (GL3). GL3 on `commuting_td` is order 6, as expected: the commutators vanish, splitting commuting rows is exact, and only GL3's quadrature error remains. The test asserts order 6 there with h = 1, 1/2, 1/4, so that the errors stay above the fit floor.
+
+**How it was tested.**
+
+- Every method on every standard Hamiltonian against the reference, asserting the fitted slope within 0.1 of the order and the last ratio within 5% of 2^order; `static_commuting` is asserted exact to `EXACT_TOL`.
+- Every stored state and observable against the reference trajectory on a non-uniform grid (max errors 1.4e-6 and 4.7e-7).
+- Single-term H (old bug 4): static X is exact (≤ 2e-16); sin(t)·X against the closed form cos 2(1 − cos T), errors 3.5e-5, 1.9e-10 and 1.7e-15 at h = 1/32.
+- A batched H and batched ρ₀ (B = 3) match three separate runs to 1e-13.
+- Shapes and D6 types: Hermitian observables give float64 `[B, T]`, non-Hermitian ones complex128 with the imaginary part kept (old bug 18), values checked against dense traces; purity stays 1; unbatched runs give `[T]`.
+- D5 inference and overrides, and the error paths.
+- End-to-end `gradcheck` of ⟨X⟩(T) with respect to the amplitude and frequency of a·sin(wt)·X, for all three methods.
+- CUDA matches CPU.
+- **Mutation check.** I ran the tests against six deliberately broken versions:
+
+  | Broken version | Failures |
+  |---|---|
+  | static path uses h² (the shape of old bug 2) | 13 |
+  | time-dependent path applies h twice | 16 |
+  | Θ taken from the step's end, not its start | 16 |
+  | GL3 paired with S2 | 6 |
+  | observables recorded at the previous time | 1 |
+  | no padding to the run's batch | 1 |
+
+**Not verified.**
+
+- Long runs and larger N: cost per step, and the growth of ρ towards 4^N rows when gradients are on (pruning is off then, rule 4).
+- Gradients with respect to the time grid.
+- Non-Hermitian H, which `rotate` does not support and `evolve` does not detect. *Corrected by review:* `rotate` is exact for complex θ, but the density path then solves a different equation from the ket path (SOLVER_ISSUES #4).
+- MPS.
+
+---
+
+### Stage 10: Schrödinger (2026-12-01)
+
+**Done.** `Ket` (`rotate`, `expect`, `norm`, `to_density`, `from_dense`, `Operator * Ket`), `ket`, `basis`, the Ket branches of `qinfo`, and kets in `evolve`. Tests are in `tests/test_ket.py` (59 tests). The full suite has 368 tests and passes, including the CUDA tests.
+
+- One helper, `states._paulis_on`, applies K Pauli rows to a batch of kets as a gather at j ⊕ x' with the phases from `pauli.basis_action`, giving `[B', K, D]`. `rotate`, `expect`, `__rmul__` and `to_density` all use it, so the bit-order conversion stays inside `pauli.to_index_bits`.
+- `rotate` has no identity branch: P = I gives Pψ = ψ and the global phase e^{−iθ} (D11). The density path drops identity terms by the same structural route (stage 8). `evolve` needed no change beyond `_system` accepting kets.
+- `Ket.__post_init__` checks dtype, shape and N, as `DensityState` does.
+
+**Choices within the plan.**
+
+- **`qinfo` on kets** (§8): closed forms for `inner` (two kets), `fidelity`, `purity` and `entropy`; everything else goes through `to_density()`. `_system` treats a ket's N like a DensityState's.
+- **`to_density`** keeps all 4^N rows (no pruning) and takes the real part of ⟨ψ|P|ψ⟩/2^N, which is exactly real for Hermitian P, so ρ is Hermitian without rounding residue. Cost O(4^N·2^N) time and O(B·4^N·2^N) memory.
+- **`ket`** uses the correctly rounded 1/√2. The first version divided by a computed norm, which was 1 ulp low; a test with tolerance 1e-16 caught it.
+- `from_dense` does not normalise.
+
+**Measured.** ‖ψ(2) − ψ_ref(2)‖₂ from a random 2-qubit ψ₀; the reference includes the global phase. Ratios per halving, h = 1 … 1/32:
+
+| Hamiltonian | midpoint | magnus4-gl2 | magnus4-gl3 |
+|---|---|---|---|
+| `time_dependent` | 4.1, 4.0, 4.0, 4.0, 4.0 | 15.6, 15.7, 15.9, 16.0, 16.0 | 15.5, 15.7, 15.9, 16.0, 16.0 |
+| `commuting_td` | 4.0 throughout | 16.3, 16.1, 16.0, 16.0, 16.0 | 64.6, 64.1, 64.0, 63.9, then floor (4e-15) |
+| `static_commuting` | exact (2.6e-13) | exact | exact |
+| `0.7*I + sin(t)*X(0) + Y(0)` | same errors as `time_dependent` | same | same |
+| `0.7 + X(0)*Z(1) + Y(1)` | 4.6, 4.2, 4.0, 4.0, 4.0 | 12.5, 15.0, 15.8, 15.9, 16.0 | same as GL2 |
+
+The other standard Hamiltonians converge at 4.0 and 16.0 per halving, as on the density path (stage 9). With an identity term, the errors equal those without it, digit for digit: the identity row commutes with everything, so it contributes its exact phase. Dropping it would leave an error of |1 − e^{−1.4i}| ≈ 1.3.
+
+**How it was tested.** Expected values come from dense vectors and kron-built matrices in the test, the reference solver, and closed forms.
+
+- Constructors: `ket('01') == kron(|0⟩, |1⟩) == basis(2, 1)`, every label character, `from_dense` with and without a batch, and the error paths.
+- `X(0)*ket('00') == ket('10')`, `Y|0⟩ = i|1⟩`, every Pauli string on 3 qubits against kron matrices, and random complex and batched operators against dense products.
+- `rotate` against cos θ·ψ − i sin θ·Pψ for every Pauli string on 1 and 2 qubits with batched θ, and P = I giving exactly e^{−iθ}ψ.
+- `expect` with D6 types; `to_density` against ψψ† on 1–3 qubits, batched included.
+- `qinfo` on kets against dense values, including the unnormalised purity ‖2ψ‖⁴ = 16, ket–density fidelity, trace distance √(1 − |⟨φ|ψ⟩|²), and `ptrace`.
+- `evolve`: every method on the seven standard Hamiltonians plus two with identity terms, against the reference **including global phase** (D11), with measured orders asserted as in stage 9.
+- **Consistency:** `evolve(H, ψ).final.to_density()` matches `evolve(H, |ψ⟩⟨ψ|).final`, and the observables match, to 1e-12, for all methods on four Hamiltonians.
+- Norm conserved to 1e-13 over 32 steps; a batched run matches its members run separately to 1e-13; an unbatched ket under a batched H gives `[B, T]`.
+- `gradcheck` of ket fidelity plus `expect`, and end to end through a Schrödinger evolution (⟨X⟩(T) plus the fidelity with a target) for all three methods.
+- CUDA matches CPU.
+- **Mutation check.** I ran the tests against eight deliberately broken versions:
+
+  | Broken version | Failures |
+  |---|---|
+  | +i sin θ·Pψ in `rotate` | 41 |
+  | identity rows skipped in `rotate` (D11) | 8 |
+  | conjugated basis-action phase | 44 |
+  | `expect` without conj | 17 |
+  | `to_density` without the 1/2^N | 16 |
+  | label order reversed (D1) | 2 |
+  | root fidelity for two kets | 1 |
+  | purity ‖ψ‖² instead of ‖ψ‖⁴ | 1 |
+
+**Not verified.**
+
+- Memory and speed at larger N: `_paulis_on` materialises `[B', K, D]`, and `to_density` is O(4^N·2^N). Tests use at most 3 qubits.
+- Non-normalised initial kets in `evolve`: evolution is linear, so it should be fine, but only normalised kets were evolved.
+- MPS.
+
+---
+
+### Reviews after stage 10 (2026-12-01)
+
+These are not stages of the plan. Nothing was changed in `magpy/`. They produced documents and tests:
+
+- **ALGEBRA_ISSUES.md** (stages 2–7) and **SOLVER_ISSUES.md** (stages 7–10): 16 and 9 issues, re-verified against the working tree with no false positives. None is fixed.
+- **`tests/test_evolution.py`**: 37 tests against references that share no code with magpy (a closed form, QuTiP, a 3-qubit chain, the Heisenberg equation). 5 of them are strict xfails pinning SOLVER_ISSUES #1 and #2. The full suite is 400 passed and 5 xfailed.
+- **`examples/06`–`09`** and their notebooks.
+- **NOT_CHECKED.md** was worked through. The measurements are in NOT_CHECKED_ACTIONS.md, and answered items were removed from NOT_CHECKED.md.
+
+Statements in earlier Status entries that the reviews found wrong are marked *Corrected by review* or *Later measured* in place. The main ones:
+
+- `rotate` does not assume real θ. It is exact for any θ (SOLVER_ISSUES #4).
+- Division by zero gives NaN.
+- The `matrix_exp` problem has a specific trigger range and also affects float64 (§12).
+
+The design itself (§1–§12, D1–D13) is unchanged. Owner decisions that the reviews raised are collected in HANDOFF.md §0.
+
 ## Later
 
 Deferred by the plan:
@@ -957,3 +1231,7 @@ Ideas raised in stage 1:
 - print options (precision, showing identities)
 - `Operator.from_dense` (Pauli decomposition)
 - a public `Operator.to(device)`
+
+Ideas raised in stage 7:
+
+- skip the commutator pairs of two static rows, to avoid zero rows in Θ. Finding static rows means reading coefficient values, so this is only allowed when nothing requires gradients (rules 2 and 4).
