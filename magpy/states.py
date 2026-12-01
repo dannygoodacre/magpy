@@ -12,7 +12,9 @@ from typing import Protocol, Self
 
 from torch import Tensor
 
-from .operators import Operator
+from . import pauli
+from .coeff import _merge_batch
+from .operators import Operator, _on_device
 
 
 class State(Protocol):
@@ -38,10 +40,17 @@ class DensityState:
     n_qubits: int           # fixed at creation (D5); op.min_qubits <= n_qubits
     prune_tol: float = 1e-14
 
+    def __post_init__(self):
+        if not isinstance(self.op, Operator) or not self.op.is_static:
+            raise TypeError("a DensityState needs a static Operator")
+        if not self.op.min_qubits <= self.n_qubits <= pauli.MAX_QUBITS:
+            raise ValueError(f"n_qubits={self.n_qubits} must be in [{self.op.min_qubits}, "
+                             f"{pauli.MAX_QUBITS}] for this operator")
+
     @property
     def batch_size(self) -> int | None:
         """op.batch_size."""
-        raise NotImplementedError
+        return self.op.batch_size
 
     def rotate(self, x: Tensor, z: Tensor, theta: Tensor) -> "DensityState":
         """rho -> e^{-i theta P} rho e^{+i theta P}.  HANDOFF §6.4 closed form. Stage 8.
@@ -58,11 +67,20 @@ class DensityState:
         raise NotImplementedError
 
     def expect(self, O: Operator) -> Tensor:  # [] or [B]
-        """tr(rho O) = 2**N * pauli.overlap(rho, O). float64 (via .real) when every coefficient of O
-        is real (detached exact test), else complex128 (D6). O must be static and fit in N qubits.
-        Stage 5.
+        """tr(rho O) = 2**N * pauli.overlap(rho, O). float64 (via .real) when O.is_hermitian (every
+        coefficient real up to REAL_RTOL, detached), else complex128 (D6). O must be static and fit
+        in N qubits. Stage 5.
         """
-        raise NotImplementedError
+        if not isinstance(O, Operator):
+            raise TypeError(f"observable must be an Operator, got {type(O).__name__}")
+        if O.min_qubits > self.n_qubits:
+            raise ValueError(f"observable acts on {O.min_qubits} qubits; the state has {self.n_qubits}")
+        rho, O = _on_device(self.op), _on_device(O)
+        batch = _merge_batch(rho.batch_size, O.batch_size)
+        v = 2**self.n_qubits * pauli.overlap(rho.x, rho.z, rho.static_coeffs, O.x, O.z, O.static_coeffs)
+        if O.is_hermitian:
+            v = v.real
+        return v if batch is not None else v[0]
 
 
 @dataclass(frozen=True, eq=False)
@@ -127,4 +145,10 @@ def as_state(obj: Operator | DensityState | Ket, n_qubits: int) -> DensityState 
     n_qubits equals n_qubits. A time-dependent Operator or any other type -> TypeError.
     Used by evolve and qinfo (D5). Stage 5 (Operator, DensityState) and stage 10 (Ket).
     """
-    raise NotImplementedError
+    if isinstance(obj, (DensityState, Ket)):
+        if obj.n_qubits != n_qubits:
+            raise ValueError(f"the state has n_qubits={obj.n_qubits}, not {n_qubits}")
+        return obj
+    if isinstance(obj, Operator):
+        return DensityState(obj, n_qubits)  # TypeError there if time-dependent
+    raise TypeError(f"expected an Operator or a State, got {type(obj).__name__}")

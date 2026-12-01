@@ -24,7 +24,8 @@ Shape letters used throughout, including in code comments:
 - **Qubit order (D1).** Qubit 0 is the leftmost Kronecker factor and the most significant bit (MSB) of a basis index. An operator on N qubits is kron(M₀, M₁, …, M_{N−1}), and basis index j = Σ_q b_q·2^{N−1−q}. Labels read left to right as qubits 0, 1, …. So `from_label('XZ')` is kron(X, Z), and `ket('01')` has qubit 0 in |0⟩ and qubit 1 in |1⟩, which is basis index 1.
 - **Masks** use bit i = qubit i, regardless of N (§2). Only `pauli.to_index_bits` converts between the two orders.
 - **System size (D5).** An operator has no N of its own. N is inferred as max(1, `min_qubits` of H, the state and every Operator observable), where `min_qubits` is the highest qubit touched plus one. `n_qubits=` overrides the inferred value and must not be smaller than it. A state fixes its N when it is created.
-- **Expectation values (D6).** `expect(ρ, O)` is float64 when every coefficient of O is real, otherwise complex128. Realness is tested exactly (`imag == 0`) on detached coefficients, and the result is cast with `.real`, which keeps gradients.
+- **Expectation values (D6).** `expect(ρ, O)` is float64 when every coefficient of O is real, otherwise complex128. Realness is tested on detached coefficients with a relative tolerance: every |imag| ≤ `REAL_RTOL` · max|c|, with `REAL_RTOL = 1e-14` (owner decision, 2026-12-01). The result is cast with `.real`, which keeps gradients. `Operator.is_hermitian` is this test, and it is the only implementation of it.
+  *Why:* products of three or more operators leave imaginary parts of about 1e-16 relative to the largest coefficient (Status, stage 4). *Rejected:* the exact test `imag == 0`, which stage 1 originally specified.
 - **Fidelity (D7).** F(ρ, σ) = (tr √(√ρ σ √ρ))², with F ∈ [0, 1]. For pure states F = |⟨ψ|φ⟩|². QuTiP's `fidelity` returns √F.
 - **Batch (D9).** There is one batch axis. `batch_size` is `int | None`. None means unbatched, which is stored as size 1. Two batch sizes combine if they are equal or if one is None; any other combination raises ValueError. Operator coefficients put B after the row axis (`[K, M, B']`; `at` gives `[K, B', T]`), as the plan specifies. States and results put B first (`[B', D]`, `[B, T]`). **Public results drop the batch axis when batch_size is None.**
   *Why:* internal code never branches on batched versus unbatched, and unbatched users get shape `[T]` instead of the old `(1, N_t)`. *Rejected:* always returning the B axis.
@@ -124,7 +125,7 @@ Other members:
 - `is_static`
 - `min_qubits`: highest qubit touched plus one, or 0 if the operator only has identity rows. Reading the masks into Python is allowed because they are structural (§9).
 - `static_coeffs`: `[K, B']`; raises TypeError if the operator is time-dependent
-- `is_hermitian`: static operators only; true when all coefficients are real (detached, exact check)
+- `is_hermitian`: static operators only; true when all coefficients are real up to `REAL_RTOL` (detached; the D6 test, §1)
 - `is_commuting`: every pair of rows commutes; checked on masks only
 - `dense(n_qubits)`, `allclose(other)`, `prune(tol)`
 
@@ -414,7 +415,7 @@ Every function accepts Operators and States. For Operators, N is inferred from a
 
 | Function | Formula | Dtype |
 |---|---|---|
-| `trace(A)` | 2^N × the coefficient of I | float64 if every coefficient of A is real, else complex128 |
+| `trace(A)` | 2^N × the coefficient of I | float64 if `A.is_hermitian` (D6 test, §1), else complex128 |
 | `inner(A, B)` | tr(A†B) = 2^N Σ_P conj(a_P) b_P | complex128 |
 | `expect(ρ, O)` | tr(ρO) = 2^N Σ_P ρ_P O_P | D6 |
 | `purity(ρ)` | 2^N Σ_P \|ρ_P\|² | float64 |
@@ -648,6 +649,197 @@ If w = `torch.tensor([1., 2.])`, then `Const(w)` evaluates to `[2, 1]`, f has ba
 - Added `.github/workflows/test.yml` (pytest on push and PR, CPU torch). `build.yml` is unchanged.
 - The old-API tests `tests/core/test_pauli_string.py` and `scratch/comparison/test_system_torch.py` were deleted at the owner's request, so no `--ignore` is needed.
 - Not verified: the workflow has not run on GitHub. `expsolve` is still installed in `.venv` (not uninstalled). `requirements/*.txt` left as is.
+
+---
+
+### Stage 2: Pauli core (2026-12-01)
+
+**Done.** `_config.py` and every function in `pauli.py` except `overlap` (stage 5). Tests in `tests/test_pauli.py` (37 tests; the full suite has 48 and passes on torch 2.10.0, CPU and CUDA).
+
+- `popcount`: a 256-entry byte table over the 8 bytes, as specified.
+- Phases in `mul` and `basis_action` are exact: `i**k` is a lookup into the constants (1, i, −1, −i), indexed by k mod 4, so there are no rounding errors from `pow`. `basis_action` uses i^(popcount(x&z) + 2·popcount(j&z')).
+- `dense` scatters the phases from `basis_action` into zeros, so `to_index_bits` is still the only bit-order conversion.
+- `collect` is exactly the stub's recipe (`unique(dim=0)` + out-of-place `index_add`).
+
+**Departures and additions** (small, all at the edges of the stubs):
+
+- `from_label('')` returns the identity (0, 0), so that `to_label(0, 0, 0) == ''` round-trips.
+- `to_label` raises ValueError if the string touches a qubit ≥ n_qubits, instead of truncating it.
+- `to_index_bits` also raises on a negative mask, and on n_qubits outside [0, 62].
+- `min_qubits` of zero rows is 0.
+
+**How it was tested.** The expected values come from dense matrices built in the test with `torch.kron`, from `int.bit_count`, from a Python dict, and from hand-worked cases. The test builds the masks for labels itself rather than calling `from_label`.
+
+- `mul` and `commutes` agree with dense products for every pair on 1, 2 and 3 qubits (4096 pairs at N = 3). Equality is exact, because every entry is 0, ±1 or ±i.
+- `dense` equals `kron` for every string on 1–3 qubits. `basis_action` equals column j of the kron matrix for every string and index on 3 qubits.
+- `to_index_bits` is tested on its own: hand cases, string reversal at N up to 62, the involution, and the error paths.
+- `popcount` matches `int.bit_count` on 5000 random masks below 2^62, plus edge values.
+- `collect` matches a dict reference, including the lexicographic row order, and passes `gradcheck` on complex coefficients.
+- CUDA results match CPU (CUDA's `index_add` sums in a different order, so collected coefficients are compared to 1e-13).
+- **Mutation check:** I ran the tests against two deliberately broken versions, a conjugated phase and a missing bit reversal. 11 and 12 tests failed respectively.
+
+**Not verified.**
+
+- MPS, which is not available on this machine.
+- Performance. `popcount` copies its 256-entry table to the device on every call, which is a small host-to-device copy on CUDA. This is fine for now; caching it per device is a possible later optimisation if profiling shows it matters.
+- Behaviour with masks ≥ 2^62. Only `to_index_bits` rejects them. `mul`, `commutes` and `collect` assume that callers respect D10.
+
+---
+
+### Stage 3: coefficient algebra (2026-12-01)
+
+**Done.** All of `coeff.py`: the nodes, `t`, the arithmetic, `conj`, evaluation, `batch_size`, `is_static`, `key`, printing, `__torch_function__`, and `sin`, `cos`, `exp`, `sqrt` and `tanh`. Tests are in `tests/test_coeff.py` (73 tests). The full suite has 121 tests and passes, including the CUDA evaluation test.
+
+- `batch_size`, `is_static` and a private "structurally real" flag are computed once, in `__post_init__`. This is where a batch mismatch or a coefficient tensor with more than one dimension raises ValueError.
+- `conj` returns `self` for structurally real trees. Otherwise it pushes through Add, Mul, Neg, Pow, Conj and the four real-preserving Funcs, conjugates Python numbers in place, and wraps sqrt, UserFn and complex tensor Consts in `Conj`.
+- Printing follows Python precedence and shows numbers with `:g` (6 significant digits). `a*b**-n` prints as `a/b**n`, and `a + (-x)` prints as `a - x`.
+
+**Departures and clarifications.**
+
+- **`__torch_function__` passthrough.** For `tensor <op> coeff`, torch does not pass the dunder itself. It passes `Tensor.add`, `sub`, `mul`, `div`, `eq` and `ne`, and `Tensor.__pow__` for `**` (checked on torch 2.10). Those are the functions that get NotImplemented. `torch.mul(tensor, t)` therefore raises the "use mp.…" TypeError, which is the intended behaviour.
+- **`__rpow__`** is defined only so that it can raise a TypeError with a hint. `2**t` and `tensor**t` both raise.
+- **Lists and tuples** are both accepted, matching the Operator stub. They are converted element by element (`torch.stack` of `e.to(complex128)` or `torch.tensor(e, dtype=complex128)`). Two reasons: a list of tensors keeps their autograd graph (rule 3), and `[0.1]` stays exact in float64 instead of going through float32 as `torch.as_tensor([0.1])` would. Stage 4 should reuse `coeff._lift` for the same reasons.
+- **`_eval` shape.** It returns `[1 or B, 1 or T]`: subtrees without a time dependence keep a time axis of 1, and `__call__` expands it. The docstring has been updated to say so.
+- **Folding**, beyond §4.5:
+  - numbers move to the left of Mul (`t*2` becomes `2*t`)
+  - `2*(3*t)` becomes `6*t`
+  - `(x**a)**b` becomes `x**(a*b)`
+  - `x/s` is built as `x * s**-1`, so a Python number folds (`t/2` becomes `0.5*t`) and `t/0` raises ZeroDivisionError at construction
+  - `x**0` and `x*0` are **not** folded, because folding would drop the batch shape and change `is_static`
+- **Pow** is evaluated with torch's complex `**`. It is accurate to rounding but not exact repeated multiplication.
+- **A `[1]` tensor** counts as batched with B = 1.
+- **UserFn results** are checked against shape `[]`, `[1]` or `[T]`, which is a structural check. A callable that returns `[B, T]` raises ValueError instead of being silently reshaped.
+
+**How it was tested.** The expected values come from hand-written torch lambdas on random times, from `math`/`cmath`, or from strings worked out by hand.
+
+- Old bugs: 10 (`sin+cos`, `sin+1`), 11 (`conj` on 17 expressions) and 12 (`[1, 2]*sin(t)` has shape (2, T)).
+- Both operand orders, for `+ − * /` with 13 kinds of operand: int, float, complex, numpy int and float scalars, 0-d and [B] tensors, a list, a tuple, an ndarray, a function, a callable object and a Coeff.
+- `gradcheck` with respect to a and w in `a*sin(w*t)`, and with respect to a batched complex amplitude and frequency through `conj` and division.
+- Gradients through a list of tensors and through a closure in a plain callable.
+- **Mutation check:** I ran the tests against four deliberately broken versions: `conj` as a no-op, a wrong sign when folding `Neg`, a wrong batch axis in `Const`, and lists converted through float32. They caused 6, 3, 12 and 2 failures respectively.
+
+**Not verified.**
+
+- **Performance.** `key()` walks the tree on every call and is not cached. If stage 4's column merging shows up in profiles, caching it in `__post_init__` is a one-line change.
+- **Gradients at singular points**, such as `t**-1` at t = 0 or `sqrt` at 0. These are expected to give inf or nan, as in torch, and are not tested.
+- **`__torch_function__` on other torch versions.** The passthrough set depends on which functions torch passes for the dunders. It was checked on 2.10 only.
+
+---
+
+### Stage 4: operator algebra (2026-12-01)
+
+**Done.** All of `operators.py`: structure properties, `at`, `H(t)`, `dense`, `allclose`, `prune`, `.H`, `+ − * / **`, unary −, `==` raising, printing, `_product`, `comm`, `acomm`, `X`, `Y`, `Z` and `from_label`. Tests are in `tests/test_operators.py` (38 tests). The full suite has 159 tests and passes, including the CUDA device test.
+
+- **Invariant:** `coeffs.shape[2]` is always `batch_size or 1`. Scalings and sums expand to it, which costs a view and no copy.
+- **One column-layout helper, `_layout`.** It puts any number of coefficient tables on a shared function-column list, merging columns by `Coeff.key()` with an out-of-place `index_add`. Sum, product, Coeff scaling, `.H` and `allclose` all use it.
+- **One product, `_product`.** It forms all K₁K₂ pairs with `meshgrid`, keeps the structural subset for `comm` and `acomm`, builds the coefficients `[P, M₁M₂, B']` by broadcasting, and then collects. `**` is binary powering through it.
+- **Operand order:** Operator, then non-Const Coeff, then (via `coeff._lift`) number, tensor, list, tuple or ndarray as a complex128 tensor on `get_device()`, then any other callable as a UserFn. Anything else returns NotImplemented, so `Operator * Ket` reaches `Ket.__rmul__` (tested with a stand-in class).
+- **Devices:** every binary op moves both operands to `get_device()` with `.to`, so `X(0) + I` works on CUDA even though `I` was created on the CPU (tested).
+
+**Departures and clarifications.**
+
+- **A `Const` Coeff is treated as a scalar,** so a constant never becomes a time-function column.
+- **Zero-row operators.** `comm` of commuting operators gives an operator with K = 0. It prints as `0`, and its `dense` is all zeros.
+- **`A**0`** returns the unbatched `I` even when A is batched. It broadcasts correctly in later operations.
+- **Division by a zero tensor** gives inf, as in torch. Coeff division by the Python number 0 raises instead.
+- **Printing a batched coefficient** whose entries are all equal shows it once. This is how `(1, 2)*Z0*Z1 + 0.3*sin(2*t)*X0` prints as in the stub docstring. It reads detached values and runs only when printing.
+- **Commuted function products are separate columns.** `g*h` and `h*g` have different keys, so they are kept as two columns. The result is correct; it only costs extra columns.
+
+**How it was tested.** Every expected matrix is built in the test with `torch.kron` from the term list.
+
+- Random 2- and 3-qubit operators, some batched: associativity, distributivity, (AB)† = B†A†, [A, B] and {A, B}.
+- `A**k` for k = 0–5, including `(2X)**3 = 8X` (old bug 6).
+- `X(0) + 1 == X(0) + I` (old bug 13), and scalar ± operator in both orders.
+- Ten operand types in both orders, for `*`, `+`, `−` and `/`.
+- `H.at` has shape `[K, B', T]`, and its values match hand-written functions for an H that mixes static and time-dependent terms (old bug 3).
+- Products, commutators and powers of time-dependent operators, evaluated at several times.
+- `.H` of complex time-dependent operators.
+- Batched operators against the same operator built for each batch member on its own.
+- `gradcheck` through a product and a sum (via `at`), and through `comm`, `.H` and `dense`.
+- **Mutation check:** I ran the tests against four deliberately broken versions: a conjugated product phase, `comm` restricted to the wrong pairs, `.H` without conjugation, and Coeff scaling that keeps the static column. They caused 8, 4, 3 and 8 failures respectively.
+
+**Found: the exact realness test fails after ordinary algebra (an open question from stage 1, now answered).** I built 200 random pairs of real-coefficient 3-qubit operators with 8 terms each:
+
+| Expression | Fails the exact `imag == 0` test | Largest \|imag\| / max \|c\| |
+|---|---|---|
+| `acomm(a, b)`, `1j*comm(a, b)` | 0 / 200 | 0 |
+| `a*a` | 1 / 200 | 6e-18 |
+| `a**3` | 90 / 200 | 4e-17 |
+| `a*b*a` | 200 / 200 | 2e-16 |
+
+`collect` adds the ±i contributions to each row in an order that need not cancel exactly. As a result, `is_hermitian` reports Hermitian operators such as `a*b*a` as non-Hermitian, and under D6 as written (§1: realness tested exactly), `expect` with such an observable would return complex128. **This needs an owner decision before stage 5.** Two options:
+
+- a relative tolerance, |imag| ≤ 1e-14 · max|c|, on detached coefficients, in both `is_hermitian` and the D6 dtype test
+- keep the exact test, and document that observables built by products may come back complex
+
+I have not changed `is_hermitian`, which still uses the exact test from §3.
+
+**Not verified.**
+
+- **Performance and memory.** The product materialises every K₁K₂ pair before collecting it, and `dense` builds `[K, D, D]`.
+- MPS.
+- Printing of complex batched coefficients beyond the cases in `test_repr`.
+
+---
+
+### Stage 5: quantum-information functions (2026-12-01)
+
+**Owner decision on the stage 4 finding:** use a relative tolerance for realness. `Operator.is_hermitian` now tests |imag| ≤ `REAL_RTOL` · max|c| on detached coefficients, with `REAL_RTOL = 1e-14` in `operators.py`. It is the single D6 test, used by `trace` and `DensityState.expect`. §1, §3 and §8 are updated to match.
+
+**Done.**
+
+- `pauli.overlap`: rows are matched with `torch.unique` and summed with `index_add`. Memory is O(K₁ + K₂), not an O(K₁K₂) match matrix, and repeated rows are summed.
+- `DensityState`: `batch_size`, `expect`, and a `__post_init__` check that `op` is a static Operator with `min_qubits ≤ n_qubits ≤ 62`.
+- `as_state`, for Operators and States.
+- All of `qinfo.py` for Operator and DensityState inputs. Ket inputs raise NotImplementedError until stage 10.
+
+Tests are in `tests/test_qinfo.py` (30 tests). The full suite has 189 tests and passes.
+
+**Choices within the plan.**
+
+- **N inference (D5)** happens in one place, `qinfo._system`:
+  - If a DensityState is present, N is the state's own. `n_qubits` must be None or equal to it, and every operator must fit inside it.
+  - Otherwise N is max(1, the largest `min_qubits`) or `n_qubits`, which must not be smaller.
+  - Two states with different N raise ValueError.
+- **Fidelity** uses the eigh form (√ρ from eigh, then the eigenvalues of √ρσ√ρ, clamped). It does not use the Baldwin–Jones formula. The tests use Baldwin–Jones eq. (8), computed with `torch.linalg.eigvals`, as an independent reference: it agrees to 1e-10 on random mixed states on 1–3 qubits.
+- **`purity`** uses re² + im², so its gradient is smooth at zero coefficients, where `abs` is not.
+- **`ptrace`** also accepts time-dependent Operators, since only masks and coefficient rows change. Kept qubits are renumbered in `keep` order, and the result is collected back into canonical order. An empty `keep` raises ValueError.
+- `trace`, `inner` and `purity` read only the static coefficients. Time-dependent operators raise TypeError, with a hint to evaluate them at a time first.
+
+**How it was tested.** The references are dense matrices built in the test from `torch.kron`, with operators made from dense matrices by Pauli decomposition in the test.
+
+- `expect` matches tr(ρO) on 1–3 qubits for Hermitian O (float64) and non-Hermitian O (complex128).
+- Old bug 7: `expect(0.3*X(0), X(0))` is 0.6 with N = 1 and 2.4 with N = 3.
+- D5 normalisation: `expect(0.5*(1 + X(0)), X(0))` is 1 when N is inferred and 2 with `n_qubits=2`, checked against dense traces.
+- The observable `a*b*a`, which fails the exact realness test, now returns float64 with the right value. An imaginary part 1000 × `REAL_RTOL` is still treated as complex.
+- Batched ρ and batched O. A batch mismatch raises ValueError.
+- `inner` and `purity` match dense traces.
+- `ptrace` matches a dense partial trace (einsum) for seven `keep` lists, including reordered ones, and the 2^k factor follows N.
+- **Fidelity:**
+  - equals 1 for ρ with itself, and is symmetric
+  - matches the single-qubit closed form, Baldwin & Jones eq. (16)
+  - matches |⟨u|v⟩|² for pure states, to 1e-7 (see "Not verified")
+  - matches the classical fidelity (Σ√(pᵢqᵢ))² for commuting states
+  - works batched
+- **Trace distance** matches ½Σ|pᵢ − qᵢ| for diagonal states and √(1 − |⟨u|v⟩|²) for pure states.
+- **Entropy** gives N ln 2 for the maximally mixed state, 0 for a pure state, and −Σp ln p for a diagonal state.
+- `gradcheck` passes for `expect`, and for `fidelity` on a mixed state whose eigenvalue gaps the test checks first (rule 6).
+- **Mutation check:** I ran the tests against five deliberately broken versions:
+
+  | Broken version | Failures |
+  |---|---|
+  | root fidelity instead of squared | 6 |
+  | N taken from the operators (old bug 17) | 2 |
+  | `inner` without conjugation | 1 |
+  | exact realness test | 3 |
+  | no 2^k factor in `ptrace` | 6 |
+
+**Not verified.**
+
+- **Pure-state fidelity precision.** It is only accurate to about 1e-7, because √ρ has eigenvalues near zero. This is the expected sqrt sensitivity and is why the test tolerance is 1e-7, with the reason written in the test. Kets will use closed forms in stage 10.
+- **Gradients** of `fidelity`, `trace_distance` and `entropy` at degenerate or zero eigenvalues are not tested, by design (rule 6).
+- **Comparison with QuTiP.** It is not installed in `.venv`. The plan's note that QuTiP returns √F is recorded in the docstring.
+- **The tolerance scale.** `REAL_RTOL` is relative to the largest coefficient across all rows and batch members. A batch member whose coefficients are much smaller than the others' could keep a relatively large imaginary part and still pass.
 
 ## Later
 
