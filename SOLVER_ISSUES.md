@@ -72,7 +72,7 @@ mp.evolve(X(0) + 0.5*Z(0)*Z(1), ket("0"), mp.timegrid(0, 1, 4))   # ValueError (
 
 The ket path raises for the same mistake. The density path returns every expectation value scaled by 2^(N − N_state), silently. This is consistent with D5 as written, and it has the same root as ALGEBRA_ISSUES.md #3, but here the user did nothing unusual.
 
-**Options for the owner** (a D5 question, so not decided here):
+**ATTENTION: options for the owner** (a D5 question, so not decided here):
 
 - In `evolve` and `as_state`, raise when the initial state is an Operator, N was inferred rather than passed, and N > max(1, `state.min_qubits`). This is a structural check, and the message can suggest `DensityState(rho, n)` or `n_qubits=`.
 - Or document the behaviour in `evolve`'s docstring and in the examples.
@@ -90,7 +90,7 @@ The ket path raises for the same mistake. The density path returns every expecta
 
 The ket path gives the right answer for this non-Hermitian H, which is useful for effective Hamiltonians with decay. Only a static non-Hermitian H was measured.
 
-**Options:**
+**ATTENTION: options for the owner:**
 
 - Reject non-Hermitian H in `evolve` for density states. For static H this is `H.is_hermitian`, read detached, like printing. For time-dependent H it needs structural realness of Coeff trees, which is on DESIGN's Later list.
 - Or document the two behaviours precisely, and allow non-Hermitian H on kets only.
@@ -143,6 +143,8 @@ The v = 4 result is meaningless, and nothing in the output says so. This is norm
 
 **Suggestion:** state the rule of thumb (h·Σ_k|c_k(t)| ≲ 1) in `evolve`'s docstring. Optionally, `evolve` could warn once from the detached coefficients on the grid, the same way printing reads values.
 
+**ATTENTION: warning or docstring only (owner decision).** The docstring rule needs no decision. A warning would be new behaviour that reads values, so it does.
+
 ## 7. Small gaps in `evolve`
 
 - **An empty grid** raises `IndexError: index 0 is out of bounds` from `times[0]`. It should raise a ValueError that names the grid.
@@ -161,6 +163,8 @@ At equal h, GL3's error on non-commuting H was never smaller than GL2's in any m
 | `examples/06`, one qubit, 64 steps | 4.18e-7 | 4.98e-7 (+19%) |
 
 GL3's advantage is order 6 on commuting H, where only quadrature error remains. Its extra H evaluation per step costs nothing compared with the splitting. This is not a bug, since D12 and DESIGN §7.4 chose GL3. It is noted only because users comparing methods will see it.
+
+**ATTENTION: for information only.** No action is needed unless the owner wants to revisit D12's choice of default.
 
 ## 9. Stale documentation
 

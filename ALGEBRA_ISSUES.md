@@ -106,7 +106,7 @@ mp.trace(r), mp.trace(r, n_qubits=2)                  # 0.5, 1.0
 
 **Workaround:** pass `n_qubits=` explicitly, or call `.prune()` when nothing requires gradients.
 
-**Options for the owner** (a D5 question, so not decided here):
+**ATTENTION: options for the owner** (a D5 question, so not decided here):
 
 - print zero rows, or print the N an operator implies, so the effect is at least visible
 - have `qinfo` warn when the inferred N comes only from zero-coefficient rows. That is a value test, so it would run on detached values and only for the warning, the same way printing reads values.
@@ -136,7 +136,9 @@ Hs.static_coeffs   # 1: the snapshot
 Hf(torch.pi/2)     # 2·X0: live
 ```
 
-The usual optimisation loop updates parameters in place under `no_grad` (`p -= lr * p.grad`, or any `torch.optim` optimiser). An H built once before such a loop then has stale static terms and current function terms, with no error. **Recommendation:** document "rebuild H from the parameters on every iteration" in the `evolve` docstring and the examples (`examples/05_batches_gpu_gradients.py` does this). Alternatively, make both paths behave the same way.
+The usual optimisation loop updates parameters in place under `no_grad` (`p -= lr * p.grad`, or any `torch.optim` optimiser). An H built once before such a loop then has stale static terms and current function terms, with no error.
+
+**ATTENTION: document or unify (owner decision).** Recommendation: document "rebuild H from the parameters on every iteration" in the `evolve` docstring and the examples (`examples/05_batches_gpu_gradients.py` does this). Alternatively, make both paths behave the same way.
 
 ## 6. Division by zero is inconsistent
 
@@ -157,7 +159,7 @@ For a time-dependent operator, the NaN also fills the static column, which was z
 ([0.1, 0.2] * X(0)).static_coeffs                 # 0.1, 0.2
 ```
 
-`torch.tensor([0.1, 0.2])` is float32 by default, so it is rounded to float32 before magpy casts it to complex128. Lists were deliberately made exact (stage 3), but tensors were not, and the error (about 1e-9) is far above the 1e-12 to 1e-14 tolerances the solvers are tested to. The same applies to amplitudes in Coeffs, and to float32 times passed to `Coeff.__call__`. **Suggested:** warn, or raise, when a float32 or complex64 tensor enters an Operator or a Coeff. The check reads a dtype, so it is structural.
+`torch.tensor([0.1, 0.2])` is float32 by default, so it is rounded to float32 before magpy casts it to complex128. Lists were deliberately made exact (stage 3), but tensors were not, and the error (about 1e-9) is far above the 1e-12 to 1e-14 tolerances the solvers are tested to. The same applies to amplitudes in Coeffs, and to float32 times passed to `Coeff.__call__`. **ATTENTION: warn or raise (owner decision).** Suggested: warn, or raise, when a float32 or complex64 tensor enters an Operator or a Coeff. The check reads a dtype, so it is structural.
 
 ## 8. Devices
 
@@ -186,6 +188,8 @@ Hc.allclose(Hc.H)        # False, although Hc is Hermitian
 ```
 
 The same happens when a frequency is a tensor: `exp(1j*w*t)` with a tensor `w` conjugates to a column keyed by a new id, so `H.allclose(H.H)` is False for a rotating-frame drive with a tensor frequency. It is True with a Python-number frequency. This is only a matter of structure and performance, because values are correct. An opt-in `real=True` flag on callables would fix it (DESIGN "Later" already has "is_hermitian for time-dependent operators").
+
+**ATTENTION: new API (owner decision).** A `real=True` flag is outside D1–D13, so it needs approval, or it stays on the Later list.
 
 ## 10. `sum(ops)` adds a zero identity row
 
@@ -244,7 +248,9 @@ O.is_hermitian                       # True
 mp.expect(0.5*(1 + X(0)), O)         # [0., 0.]: member 1 should be 1j
 ```
 
-This needs a dynamic range of about 1e14 between members, so it is unlikely in practice. A per-member maximum (`c.abs().amax(0)`) would remove it and still give one dtype for the whole result. **This changes the D6 realness test the owner chose in stage 5, so get approval first** (flagged ATTENTION in NOT_CHECKED.md).
+This needs a dynamic range of about 1e14 between members, so it is unlikely in practice. A per-member maximum (`c.abs().amax(0)`) would remove it and still give one dtype for the whole result. 
+
+**ATTENTION: changes the D6 realness test (owner decision).** The owner chose this test in stage 5, so get approval before changing it. It is also listed in NOT_CHECKED.md.
 
 ---
 

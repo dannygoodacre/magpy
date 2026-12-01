@@ -72,22 +72,31 @@ Fixing the issues is not a stage of REWRITE_PLAN.md, so the owner chooses what c
 
 ### Owner decisions pending
 
-Don't act on these without the owner. Items marked ATTENTION in NOT_CHECKED.md are included.
+Don't act on any of these without the owner. Every item that needs the owner starts with the word ATTENTION followed by a colon, in the document that holds its detail. Searching all `*.md` files for that word and colon finds them, and this list is the index. The first two block all fix sessions.
 
-- **D5 normalisation.** Zero rows raise the inferred N, and `ptrace` on an Operator can lower it (ALGEBRA_ISSUES #3). An initial ρ on fewer qubits than H is silently renormalised (SOLVER_ISSUES #3). Both documents list options.
-- **Non-Hermitian H.** Either reject it on the density path, or document both paths (SOLVER_ISSUES #4).
-- **The realness tolerance per batch member.** This changes the owner's D6 test (ALGEBRA_ISSUES #16).
-- **Tensors in coefficients.** They are live references in function coefficients and snapshots in static ones. Document this or unify the two (ALGEBRA_ISSUES #5).
-- **float32 input.** Warn or raise (ALGEBRA_ISSUES #7).
-- **A `real=True` flag on plain callables.** This is new API (ALGEBRA_ISSUES #9).
-- **Step-size guidance.** A docstring rule alone, or also a warning (SOLVER_ISSUES #6).
-- **GL3 as the default.** For information only; D12 chose it (SOLVER_ISSUES #8).
-- **Exactly-zero Θ rows.** Whether dropping them is allowed under rule 4 (NOT_CHECKED.md).
-- **Autograd memory over long runs.** Checkpointing (a new `evolve` argument), an adjoint method, or documentation only (NOT_CHECKED.md).
-- **`matrix_exp` upstream report.** Posting it publicly is the owner's call (NOT_CHECKED.md).
-- **CI on GitHub.** A push is needed to run the workflow at all, and to add a torch-version matrix.
-- **Tooling clean-up.** Uninstalling `expsolve`, and deleting `requirements/*.txt`.
-- **Stage 11 deletions.** `scratch/`, `testing/`, `docs (out of date)/` and `../magpy-old` (REWRITE_PLAN stage 11).
+- **ATTENTION: Commit the current state before any fix session.** Stages 7–10, the review tests, the examples and every document edit are uncommitted. Without a commit, a fix session has no baseline, and `/code-review` would mix the fix with the stage 7–10 code. The owner should also choose a branch strategy, for example one branch per fix.
+- **ATTENTION: No protocol for fix sessions yet.** REWRITE_PLAN stages each have a model and effort, acceptance tests and a Status entry; the fixes have none of these. Before the first fix session, decide:
+  - the scope of a session (one issue, or one tight group)
+  - the model and effort
+  - the acceptance criteria (a failing test with an independent expected value first, the full suite green, and the issue's reproduction giving the right answer)
+  - how a fix is recorded: marked *Fixed* in its issues document, removed from NOT_CHECKED.md, and logged in DESIGN Status
+  - that sessions touching the same file (for example `coeff.py`) run one after another, not in parallel
+- **ATTENTION: D5 normalisation.** Zero rows raise the inferred N, and `ptrace` on an Operator can lower it (ALGEBRA_ISSUES #3). An initial ρ on fewer qubits than H is silently renormalised (SOLVER_ISSUES #3). Both documents list options.
+- **ATTENTION: Non-Hermitian H.** Either reject it on the density path, or document both paths (SOLVER_ISSUES #4; NOT_CHECKED.md).
+- **ATTENTION: The realness tolerance per batch member.** This changes the owner's D6 test (ALGEBRA_ISSUES #16; NOT_CHECKED.md).
+- **ATTENTION: Tensors in coefficients.** They are live references in function coefficients and snapshots in static ones. Document this or unify the two (ALGEBRA_ISSUES #5).
+- **ATTENTION: float32 input.** Warn or raise (ALGEBRA_ISSUES #7).
+- **ATTENTION: A `real=True` flag on plain callables.** This is new API (ALGEBRA_ISSUES #9).
+- **ATTENTION: Step-size guidance.** A docstring rule alone, or also a warning (SOLVER_ISSUES #6).
+- **ATTENTION: GL3 as the default.** For information only; D12 chose it (SOLVER_ISSUES #8).
+- **ATTENTION: Exactly-zero Θ rows.** Whether dropping them is allowed under rule 4 (NOT_CHECKED.md).
+- **ATTENTION: Autograd memory over long runs.** Checkpointing (a new `evolve` argument), an adjoint method, or documentation only (NOT_CHECKED.md).
+- **ATTENTION: `matrix_exp` upstream report.** Posting it publicly is the owner's call (NOT_CHECKED.md).
+- **ATTENTION: CI on GitHub.** A push is needed to run the workflow at all (NOT_CHECKED.md, Tooling).
+- **ATTENTION: A torch-version matrix in CI.** It also needs a push (NOT_CHECKED.md).
+- **ATTENTION: Uninstall `expsolve`** from `.venv` (NOT_CHECKED.md).
+- **ATTENTION: Delete `requirements/*.txt`** (NOT_CHECKED.md).
+- **ATTENTION: Stage 11 deletions.** `scratch/`, `testing/`, `docs (out of date)/` and `../magpy-old` (REWRITE_PLAN stage 11).
 
 ### Traps for a new session
 

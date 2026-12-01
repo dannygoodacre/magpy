@@ -2,7 +2,7 @@
 
 Everything flagged as unverified or unknown in stages 1–10, and in the reviews, that is still open. The source is in brackets: a stage, whose details are in DESIGN.md → Status, or "review", meaning NOT_CHECKED_ACTIONS.md, ALGEBRA_ISSUES.md or SOLVER_ISSUES.md. Remove an item once it has been checked.
 
-Items marked **ATTENTION** need a decision or an action from the owner before Claude works on them. Measurements and prototyped fixes for most items are in NOT_CHECKED_ACTIONS.md (2026-12-01).
+Items that start with the word ATTENTION followed by a colon need a decision or an action from the owner before Claude works on them. Search for that word and colon to find them; HANDOFF.md §0 lists every one across all documents. Measurements and prototyped fixes for most items are in NOT_CHECKED_ACTIONS.md (2026-12-01).
 
 ## Numerics and correctness
 
@@ -49,7 +49,8 @@ Items marked **ATTENTION** need a decision or an action from the owner before Cl
 
 ## Tooling
 
-- **The GitHub Actions workflow** would fail at test collection: `test_coeff`, `test_operators`, `test_magnus` and `test_evolution` import numpy, torch does not depend on numpy, and `.[test]` installs only pytest. Adding numpy to the `test` extra in `pyproject.toml` should fix it. This is inferred from the imports and package metadata, not run. **ATTENTION:** the workflow has never run on GitHub, and confirming it needs a push. [stage 0b, review]
+- **The GitHub Actions workflow** would fail at test collection: `test_coeff`, `test_operators`, `test_magnus` and `test_evolution` import numpy, torch does not depend on numpy, and `.[test]` installs only pytest. Adding numpy to the `test` extra in `pyproject.toml` should fix it. Claude can make this change. This is inferred from the imports and package metadata, not run. [stage 0b, review]
+- **ATTENTION: Running CI on GitHub.** The workflow has never run there, and confirming that it passes, with or without the numpy fix, needs a push. [stage 0b]
 - **ATTENTION: `expsolve`** is still installed in `.venv`. Nothing imports or depends on it. Uninstalling it needs approval. [stage 0b]
 - **ATTENTION: `requirements/*.txt`** duplicate `pyproject.toml`, are used by neither workflow, and miss numpy. Deleting them needs approval. [stage 0b]
 
