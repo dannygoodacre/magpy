@@ -319,6 +319,7 @@ Build:
 - Check that the reference is much more accurate than the method under test.
 - Fit the slope only over the steady part of the curve, away from the floor around 1e-12.
 - Build time grids with `linspace` and a step count, in float64 (old bug 15).
+- *Done (2026-12-01).* Departures, recorded in DESIGN §12: the reference is Richardson-extrapolated midpoint using `eigh`, not plain midpoint with `matrix_exp`; the fit floor is 1e-10, not 1e-12.
 
 ## Stage 7: Quadrature and Magnus (Opus 5.5, xhigh)
 
@@ -342,6 +343,7 @@ Acceptance tests:
 - **This is where the old code was wrong.** Write the derivation dU/dt = −iHU → Ω → Θ in full in the module docstring **before writing any code**. Put the factors of *i*, ½ and the signs in **one place** (where Θ is assembled). The quadrature helpers return plain integrals.
 - The old helper returns −½ times the integral its own comment describes (HANDOFF §5.3). Don't reuse it as it stands.
 - To compute the commutator terms vectorised, form all pairs (i < j), mask out the commuting pairs, take the products, then `collect`. Don't write a Python double loop over terms.
+- **Use `matrix_exp` only in batched form, or use `eigh`** (DESIGN §12). On torch 2.10, unbatched `matrix_exp` is wrong by up to 2e-11 at small norms, which is exactly the size of one Magnus step. Measure against `tests/reference.py`.
 
 ## Stage 8: Exponentiation (Opus 5.5, high)
 
@@ -363,6 +365,7 @@ Acceptance tests:
 - The middle substep of S4 is negative (1 − 4p). This is correct.
 - The closed form assumes θ is real. Assert that it is, with a structural check rather than a value check if possible (rule 2), or document the assumption.
 - Fix a deterministic order for the terms of Θ (for example, sorted masks) so that the S2 palindrome is identical on every call.
+- **"Against `matrix_exp`" means batched `matrix_exp` (or `eigh`)** (DESIGN §12). For one fixed Θ, call it on a batch of at least two scaled copies, or use the `expm` helper in `tests/test_reference.py`. A single unbatched call can be wrong by 2e-11 at small norms on torch 2.10.
 
 ## Stage 9: LvN solver (Sonnet 5.5, high)
 

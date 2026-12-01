@@ -596,6 +596,44 @@ If w = `torch.tensor([1., 2.])`, then `Const(w)` evaluates to `[2, 1]`, f has ba
 
 ---
 
+## 12. Test reference and convergence harness (stage 6)
+
+`tests/reference.py` is test code. Stages 7–10 measure their methods against it. The measurements behind these rules are in Status, under stage 6.
+
+**Reference solver.**
+
+- **Method:** exponential midpoint, U_step = exp(−ih·H(t + h/2)), Richardson-extrapolated as U_ref = (4U_{h/2} − U_h)/3. The midpoint rule is symmetric, so this is fourth order.
+- **Step size:** `h_fine = 1e-3` by default, which gives an accuracy of about 1e-12 on the standard Hamiltonians over [0, 2].
+  - *Why:* plain midpoint at very fine steps (the plan's wording) stalls near 1e-11. That is only about 300× below the errors stage 7 measures.
+- **Exponentials go through `eigh`,** as V e^{−ihΛ} V†, never through `matrix_exp`. As a result the reference needs a Hermitian H (real coefficients) and raises ValueError otherwise.
+- **Step products** are formed by pairwise reduction, with later steps on the left.
+- **Time grids** must be float64 and 1-d (old bug 15).
+- **Shapes:** results are `[T, D, D]` or `[T, D]`, with a batch axis `[T, B, …]` only when H or the initial state is batched (§1).
+
+**`matrix_exp` rule for all tests.** On torch 2.10, on both CPU and CUDA, unbatched complex128 `torch.linalg.matrix_exp` is inaccurate at small norms, reaching 2e-11 at norm 3e-2. A batch of size one behaves the same. The batched path (batch ≥ 2) is accurate to about 1e-16. Tests must therefore either:
+
+- use `matrix_exp` only on a batch of two or more matrices, for example via the `expm` helper in `tests/test_reference.py`, which stacks its argument twice, or
+- exponentiate Hermitian generators with `eigh`.
+
+`test_unbatched_matrix_exp_is_inaccurate` pins this behaviour. If it fails after a torch upgrade, the workaround can be removed.
+
+**Convergence harness.** `convergence_order(run, steps, span, floor=1e-10)` returns the errors, the ratios between successive errors and a least-squares slope of log error against log h. Only errors above `floor` are fitted, and at least three are required.
+
+- *Why 1e-10:* it is about 100× the reference's own error, so the reference cannot bend the fitted slope.
+- Report the printed table, which shows h, the error, the ratio and floor markers, rather than just stating an order.
+
+**Tolerances.** `EXACT_TOL = 5e-12` in `tests/test_reference.py`.
+
+- It is for comparisons against the reference or exact solutions where only rounding should remain.
+- *Why 5e-12:* for a static H the midpoint rule is exact, and rounding over thousands of steps (amplified 5/3 by the Richardson combination) was measured at up to 1.5e-12.
+
+**Standard problems.**
+
+- `standard_hamiltonians()` returns the plan's seven Hamiltonians, keyed `time_dependent`, `commuting_td`, `static`, `static_commuting`, `coupled`, `batched` and `mixed`. It builds them fresh on each call, so they land on the current default device.
+- `random_ket(n, seed)` and `random_rho(n, seed)` give fixed initial states with no special structure.
+
+---
+
 ## Status
 
 ### Stage 1: design (2026-11-30)
@@ -840,6 +878,61 @@ Tests are in `tests/test_qinfo.py` (30 tests). The full suite has 189 tests and 
 - **Gradients** of `fidelity`, `trace_distance` and `entropy` at degenerate or zero eigenvalues are not tested, by design (rule 6).
 - **Comparison with QuTiP.** It is not installed in `.venv`. The plan's note that QuTiP returns √F is recorded in the docstring.
 - **The tolerance scale.** `REAL_RTOL` is relative to the largest coefficient across all rows and batch members. A batch member whose coefficients are much smaller than the others' could keep a relatively large imaginary part and still pass.
+
+---
+
+### Stage 6: dense reference and convergence harness (2026-12-01)
+
+**Done.** `tests/reference.py` contains:
+
+- `midpoint_product`, `propagator`, `evolve_density`, `evolve_ket`
+- `density_error` and `ket_error` (largest Frobenius or 2-norm over the leading axes)
+- `convergence_order`, which returns a `Convergence` record with steps, h, errors, ratios, the fitted slope and which points were fitted, and prints as a table
+- `standard_hamiltonians()`, with the plan's seven Hamiltonians, built fresh on each call so they land on the current device
+- `random_ket` and `random_rho`, fixed-seed initial states
+
+Tests are in `tests/test_reference.py` (18 tests). The full suite has 207 tests and passes.
+
+**Departures from the plan.**
+
+- **Richardson extrapolation.** The plan asks for exponential midpoint at very fine steps. Plain midpoint on `sin(t)*X(0) + Y(0)` over [0, 2] only reaches about 1e-11 at 2^20 steps, about 300× below Magnus-4's error at h = 2⁻⁶. That is not "much more accurate". The reference therefore returns (4U_{h/2} − U_h)/3, which is fourth order because the midpoint rule is symmetric. With `h_fine = 1e-3` it is accurate to about 1e-12.
+- **`eigh` instead of `matrix_exp`.** Each step is exponentiated as V e^{−ihΛ} V†. The reference therefore needs a Hermitian H and raises ValueError otherwise.
+- **Fit floor of 1e-10.** `convergence_order` fits the slope only to errors above 1e-10, about 100× the reference's own error.
+- **Grid enforcement.** The reference requires float64 1-d time grids and raises TypeError otherwise (old bug 15).
+- **Batch convention.** Results keep the batch axis only when H or the initial state is batched, as in §1.
+
+**Found: torch 2.10's unbatched `matrix_exp` is inaccurate for small norms.** For complex128 `exp(−iθ(0.6X + 0.8Y))`, compared with the closed form cos θ·I − i sin θ·n·σ:
+
+| θ | unbatched (also batch of one) | batched (batch ≥ 2) |
+|---|---|---|
+| 7e-3 | 1.4e-14 | 1.1e-16 |
+| 1e-2 | 8.1e-14 | 2e-18 |
+| 3e-2 | 2.0e-11 | 1.1e-16 |
+
+The result is the same on CPU and CUDA. Elsewhere in the range the error is at rounding level (1e-4 to 3e-3 and 0.1 to 3 were tested). **Stages 7 and 8 compare against `matrix_exp`** (dense Θ via a matrix logarithm, and splitting against `matrix_exp` for a fixed Θ). They must use the batched path, as `expm` in `test_reference.py` does, or `eigh`; otherwise the reference error can reach 2e-11 per call. `test_unbatched_matrix_exp_is_inaccurate` pins this behaviour, so a torch upgrade that fixes it will show up as a failure there.
+
+**How it was tested.**
+
+- **Exact solutions**, built in the test with `kron` and batched `matrix_exp`:
+  - static `X + Y`
+  - `2Z0 + 3Z0Z1`
+  - the commuting time-dependent `sin(t)Z0 + e^{−t}Z1`, with U = exp(−i∫H), on a non-uniform grid
+  - each member of the batched H
+  - an identity term, 0.7·I + X, which gives exactly the global phase e^{−0.7it} on kets (D11)
+- **Ket and density paths agree:** ψψ† matches the evolved ρ.
+- **Unitarity** holds to the same tolerance.
+- **Product order:** `midpoint_product` matches an independent sequential loop with kron-built, non-commuting H(t).
+- **Self-consistency:** halving `h_fine` changes the result by less than `EXACT_TOL` on the time-dependent, coupled and mixed Hamiltonians.
+- **The harness measures known orders correctly.** Plain midpoint gives ratios 4.00, 4.00, 4.00, 4.00 and slope 2.000 on `time_dependent`, and slope 2.011 on `mixed`. On synthetic data of order 4 with a floor point, the slope is exactly 4 and the floor point is excluded.
+- **Mutation check:** I ran the tests against two deliberately broken versions, a reversed product order and no Richardson step. They caused 1 and 5 failures respectively.
+
+**Tolerances.** `EXACT_TOL = 5e-12`, with the reason written in the test. For a static H the midpoint rule is exact, so what remains is rounding: thousands of steps, amplified by 5/3 by the Richardson combination. The largest value measured was 1.5e-12.
+
+**Not verified.**
+
+- Accuracy for larger ‖H‖·T than the standard Hamiltonians over [0, 2]. The Richardson error scales roughly as h_fine⁴‖H‖⁵T, so stronger fields need a smaller `h_fine`.
+- **Whether the `matrix_exp` behaviour is a known torch issue**, and which inputs trigger it beyond the scan above.
+- **Speed for long trajectories.** The reference loops in Python over output intervals.
 
 ## Later
 

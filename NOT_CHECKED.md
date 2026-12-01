@@ -1,6 +1,6 @@
 # Not checked
 
-Everything flagged as unverified or unknown in stages 1–5 that is still open. The source stage is in brackets; details are in DESIGN.md → Status under that stage. Remove an item once it has been checked.
+Everything flagged as unverified or unknown in stages 1–6 that is still open. The source stage is in brackets; details are in DESIGN.md → Status under that stage. Remove an item once it has been checked.
 
 ## Numerics and correctness
 
@@ -10,12 +10,14 @@ Everything flagged as unverified or unknown in stages 1–5 that is still open. 
 - **Gradients at singular points of coefficients**, such as `t**-1` at t = 0 or `sqrt` at 0. Expected to give inf or nan, as in torch; untested. [stage 3]
 - **`Pow` accuracy.** Coefficient powers use torch's complex `**`, which is accurate to rounding but not exact repeated multiplication. Not measured. [stage 3]
 - **Realness tolerance scale.** `REAL_RTOL` is relative to the largest coefficient across all rows and batch members, so a batch member with much smaller coefficients could keep a relatively large imaginary part and still count as real. [stage 5]
+- **Reference solver at large ‖H‖·T.** Checked only on the standard Hamiltonians over [0, 2]; its error scales roughly as h_fine⁴‖H‖⁵T, so stronger fields need a smaller `h_fine`. [stage 6]
 - **Masks ≥ 2^62.** Only `to_index_bits` rejects them; `mul`, `commutes` and `collect` assume callers respect D10. [stage 2]
 
 ## Devices and versions
 
 - **MPS.** Nothing has been run on MPS (not available on the development machine), including the int64 bitwise ops in `pauli`. [stages 1, 2, 4]
 - **CUDA for `qinfo` and `DensityState.expect`.** `pauli`, `coeff` and `operators` have CUDA tests; the stage 5 functions do not. [stage 5]
+- **torch's unbatched `matrix_exp`.** On torch 2.10 (CPU and CUDA), unbatched or batch-of-one complex128 `matrix_exp` is inaccurate at small norms (2e-11 at norm 3e-2); the batched path is accurate. Not yet checked: whether this is a known torch issue, and the full range of inputs that trigger it. Stages 7–8 must use the batched path or `eigh` (see `expm` in `tests/test_reference.py`). [stage 6]
 - **`Coeff.__torch_function__` on torch versions other than 2.10.** The passthrough set (`Tensor.add`, `sub`, `mul`, `div`, `eq`, `ne`, `__pow__`) depends on what torch passes for the arithmetic dunders. [stage 3]
 
 ## Performance and memory
@@ -23,6 +25,7 @@ Everything flagged as unverified or unknown in stages 1–5 that is still open. 
 - **Operator product** materialises every K₁K₂ pair (and M₁M₂ function columns) before collecting. [stage 4]
 - **`Operator.dense`** builds `[K, D, D]` before summing. [stage 4]
 - **`Coeff.key()`** walks the tree on every call; caching it in `__post_init__` is a one-line change if it shows up in profiles. [stage 3]
+- **Reference solver on long trajectories.** It loops in Python over output intervals. [stage 6]
 - **`popcount`** copies its 256-entry table to the device on every call (a small host-to-device copy on CUDA). [stage 2]
 - **Commuted function products** (`g*h` and `h*g`) get separate columns because their keys differ. Correct, but costs columns. [stage 4]
 
